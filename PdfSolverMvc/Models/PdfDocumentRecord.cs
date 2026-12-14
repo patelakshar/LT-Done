@@ -75,6 +75,9 @@ public class PdfDocumentRecord
     /// </summary>
     public string GetToolSummary()
     {
+        if (ExtractionMethod.Equals("PDF_Mangal", StringComparison.OrdinalIgnoreCase) ||
+            ExtractionMethod.Equals("BestOf3Split", StringComparison.OrdinalIgnoreCase))
+            return "PDF_Mangal (Local2D + PaddleOCR + VL-1.8 + Chandra)";
         if (ExtractionMethod.Equals("PaddleVlOnly", StringComparison.OrdinalIgnoreCase))
             return "PaddleOCR-VL-1.8-GGUF";
         if (ExtractionMethod.Equals("PaddleLocal", StringComparison.OrdinalIgnoreCase))
@@ -230,7 +233,10 @@ public class PdfPageContent
             tools.Add("PdfPig");
         }
 
-        if (ExtractionNotes?.Contains("PaddleOCR-VL-1.8-GGUF", StringComparison.OrdinalIgnoreCase) == true)
+        if (ExtractionNotes?.Contains("BestOf3-Split", StringComparison.OrdinalIgnoreCase) == true ||
+            ExtractionNotes?.Contains("Chandra", StringComparison.OrdinalIgnoreCase) == true)
+            tools.Add("Chandra OCR-2");
+        if (ExtractionNotes?.Contains("PaddleOCR-VL", StringComparison.OrdinalIgnoreCase) == true)
             tools.Add("PaddleOCR-VL-1.8-GGUF");
         if (ExtractionNotes?.Contains("OpenCvSharp4", StringComparison.OrdinalIgnoreCase) == true)
             tools.Add("OpenCvSharp4");

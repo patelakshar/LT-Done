@@ -63,6 +63,7 @@ builder.Services.AddSingleton<IPaddleLocalService, PaddleLocalService>();
 builder.Services.AddHttpClient<IPaddleVlLocalService, PaddleVlLocalService>();
 builder.Services.AddHostedService<PaddleVlHostedLifecycle>();
 builder.Services.AddHttpClient<IGeminiService, GeminiService>();
+builder.Services.AddScoped<PdfMangalService>();
 builder.Services.AddScoped<IPdfExtractionService, PdfExtractionService>();
 builder.Services.AddSingleton<ExtractionProgressTracker>();
 builder.Services.AddScoped<ExcelExportService>();

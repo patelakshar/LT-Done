@@ -2148,6 +2148,59 @@ public class PdfExtractionTests : IDisposable
         Assert.DoesNotContain(resWithImgs.Pages.SelectMany(pg => pg.TableRows).SelectMany(r => r), c => c.Contains("[IMG:"));
     }
 
+    [Fact]
+    public async Task ExtractAsync_NarrativeProsePage_ClassifiedAsVectorProseWithoutColumnExplosion()
+    {
+        var pdfPath = Path.Combine(_tempDir, "narrative_prose.pdf");
+        var builder = new PdfDocumentBuilder();
+        var font = builder.AddStandard14Font(Standard14Font.Helvetica);
+        var page = builder.AddPage(PageSize.A4);
+
+        string[] lines =
+        [
+            "1.1 Scope and General Requirements for Centrifugal Pumps in Refinery Service",
+            "This international standard specifies requirements for centrifugal pumps, including pumps running in",
+            "reverse as hydraulic power recovery turbines, for use in petroleum, petrochemical and gas industry",
+            "process services. All pressure-containing parts shall be designed for continuous operation under the",
+            "specified operating conditions and shall withstand hydrostatic testing without permanent distortion.",
+            "1.2 Normative References and Engineering Documentation Compliance",
+            "The following referenced documents are indispensable for the application of this specification when",
+            "evaluating impeller metallurgy, shaft deflection limits, and mechanical seal chamber dimensions."
+        ];
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            page.AddText(lines[i], 10, new PdfPoint(50, 760 - i * 16), font);
+        }
+
+        File.WriteAllBytes(pdfPath, builder.Build());
+
+        var service = new PdfExtractionService(NullLogger<PdfExtractionService>.Instance);
+        var result = await service.ExtractAsync(pdfPath, ExtractionMode.NativeOnly);
+
+        Assert.Single(result.Pages);
+        var p = result.Pages[0];
+        Assert.Contains("Prose", p.ExtractionType, StringComparison.OrdinalIgnoreCase);
+        Assert.True(p.TableRows.All(r => r.Count == 1), "Narrative prose page must stay 1-column without column explosion.");
+        Assert.Contains("centrifugal pumps", p.Content, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PopplerAuditService_VerifyPage_UsesPreExtractedText()
+    {
+        var audit = new PopplerAuditService();
+        var rows = new List<List<string>>
+        {
+            new() { "Tag", "Service", "Rating" },
+            new() { "P-101A", "Crude Feed Pump", "600#" }
+        };
+
+        var res = audit.VerifyPage(null, 1, rows, "Tag Service Rating P-101A Crude Feed Pump 600#");
+        Assert.True(res.Available);
+        Assert.Equal(100.0, res.CoveragePercent);
+        Assert.Empty(res.MissingSampleTokens);
+    }
+
     private sealed class DelegateHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _handler;

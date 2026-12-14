@@ -22,6 +22,7 @@ public class PdfExtractionService : IPdfExtractionService
     private readonly IPaddleVlLocalService? _paddleVlService;
     private readonly OpenCvVerificationService _openCvService;
     private readonly PopplerAuditService _popplerAuditService;
+    private readonly PdfMangalService? _pdfMangalService;
     private readonly ILogger<PdfExtractionService> _logger;
     private readonly ExtractionProgressTracker? _progressTracker;
 
@@ -32,7 +33,8 @@ public class PdfExtractionService : IPdfExtractionService
         IPaddleLocalService? paddleLocalService = null,
         OpenCvVerificationService? openCvService = null,
         PopplerAuditService? popplerAuditService = null,
-        IPaddleVlLocalService? paddleVlService = null)
+        IPaddleVlLocalService? paddleVlService = null,
+        PdfMangalService? pdfMangalService = null)
     {
         _geminiService = geminiService;
         _progressTracker = progressTracker;
@@ -40,6 +42,7 @@ public class PdfExtractionService : IPdfExtractionService
         _paddleVlService = paddleVlService;
         _openCvService = openCvService ?? new OpenCvVerificationService();
         _popplerAuditService = popplerAuditService ?? new PopplerAuditService();
+        _pdfMangalService = pdfMangalService;
         _logger = logger;
     }
 
@@ -147,6 +150,27 @@ public class PdfExtractionService : IPdfExtractionService
             Directory.CreateDirectory(imageOutputDirectory);
         }
 
+        // Merged Local PDF Only mode runs the unified PDF_Mangal engine (2D Grid + XY-Cut + API-610 + Split OCR + AlignmentGuard + Self-Learning)
+        // plus embedded photo/logo extraction whenever an image output folder is supplied.
+        if (mode == ExtractionMode.NativeOnly && _pdfMangalService != null)
+        {
+            var unifiedResult = await _pdfMangalService.ExtractAsync(pdfFilePath, mode, jobId, progress, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(imageOutputDirectory) && unifiedResult.Pages.Count > 0 && File.Exists(pdfFilePath))
+            {
+                using var imgDoc = PdfDocument.Open(pdfFilePath, new ParsingOptions { UseLenientParsing = true });
+                foreach (var mvcPage in unifiedResult.Pages)
+                {
+                    if (mvcPage.PageNumber < 1 || mvcPage.PageNumber > imgDoc.NumberOfPages) continue;
+                    var pdfPage = imgDoc.GetPage(mvcPage.PageNumber);
+                    var imgWords = BuildStreamOrderedWords(pdfPage.Letters, CollectAllStrikeLines(pdfPage));
+                    var imgs = ExtractPageImages(pdfPage, imgWords, imageOutputDirectory);
+                    mvcPage.Images = imgs;
+                    AttachEmbeddedImageReferences(pdfPage, imgWords, mvcPage, imgs);
+                }
+            }
+            return unifiedResult;
+        }
+
         if (mode == ExtractionMode.FullAi && (_geminiService == null || !_geminiService.IsConfigured))
         {
             const string missingKeyMsg =
@@ -184,6 +208,9 @@ public class PdfExtractionService : IPdfExtractionService
         {
             using var document = PdfDocument.Open(pdfFilePath, new ParsingOptions { UseLenientParsing = true });
             int pageCount = document.NumberOfPages;
+            var popplerPagesText = (mode != ExtractionMode.FullAi && _popplerAuditService.IsAvailable)
+                ? _popplerAuditService.ExtractDocumentPagesText(pdfFilePath)
+                : null;
 
             if (!string.IsNullOrEmpty(jobId))
             {
@@ -204,36 +231,35 @@ public class PdfExtractionService : IPdfExtractionService
                 var strikeLines = CollectAllStrikeLines(page);
                 var extraStrikeSegments = new List<PdfPigStrikethroughService.StrikeSegment>();
 
+                var streamWords = BuildStreamOrderedWords(page.Letters, strikeLines);
+                int selectableChars = streamWords.Sum(w => w.Text.Length);
+
                 OpenCvVerificationService.OpenCvPageAnalysis? cvAnalysis = null;
-                if (mode != ExtractionMode.FullAi)
+                if (mode != ExtractionMode.FullAi && selectableChars < MinSelectableCharsPerPage && page.Letters.Count > 0)
                 {
                     if (!string.IsNullOrEmpty(jobId))
                     {
                         _progressTracker?.UpdateProgress(jobId, page.Number, pageCount, "Checking page layout and marks");
                     }
-                    if (page.Letters.Count > 0)
-                    {
-                        var cvOverlayPath = !string.IsNullOrWhiteSpace(imageOutputDirectory)
-                            ? Path.Combine(imageOutputDirectory, $"page{page.Number}_cv_audit.png")
-                            : null;
-                        cvAnalysis = _openCvService.AnalyzePdfPage(
-                            pdfFilePath,
-                            page.Number - 1,
-                            page.Width,
-                            page.Height,
-                            pageRotation,
-                            cvOverlayPath);
+                    var cvOverlayPath = !string.IsNullOrWhiteSpace(imageOutputDirectory)
+                        ? Path.Combine(imageOutputDirectory, $"page{page.Number}_cv_audit.png")
+                        : null;
+                    cvAnalysis = _openCvService.AnalyzePdfPage(
+                        pdfFilePath,
+                        page.Number - 1,
+                        page.Width,
+                        page.Height,
+                        pageRotation,
+                        cvOverlayPath);
 
-                        if (cvAnalysis.Success && cvAnalysis.ColoredStrikeSegments.Count > 0)
-                        {
-                            MergeOpenCvStrikeLines(strikeLines, cvAnalysis.ColoredStrikeSegments);
-                            extraStrikeSegments.AddRange(cvAnalysis.ColoredStrikeSegments);
-                        }
+                    if (cvAnalysis.Success && cvAnalysis.ColoredStrikeSegments.Count > 0)
+                    {
+                        MergeOpenCvStrikeLines(strikeLines, cvAnalysis.ColoredStrikeSegments);
+                        extraStrikeSegments.AddRange(cvAnalysis.ColoredStrikeSegments);
+                        streamWords = BuildStreamOrderedWords(page.Letters, strikeLines);
+                        selectableChars = streamWords.Sum(w => w.Text.Length);
                     }
                 }
-
-                var streamWords = BuildStreamOrderedWords(page.Letters, strikeLines);
-                int selectableChars = streamWords.Sum(w => w.Text.Length);
                 string plannedRoute = BuildPlannedProcessingRoute(mode, selectableChars >= MinSelectableCharsPerPage);
                 if (!string.IsNullOrEmpty(jobId))
                 {
@@ -428,6 +454,32 @@ public class PdfExtractionService : IPdfExtractionService
                     pageContent = ExtractVectorPage(page, page.Letters, streamWords, pageRotation, cvExtras);
                     vectorPages++;
 
+                    if (mode != ExtractionMode.FullAi && page.Letters.Count > 0 &&
+                        (!string.IsNullOrWhiteSpace(imageOutputDirectory) ||
+                         extractedImages.Count > 0 ||
+                         pageContent.TableRows.Count == 0 ||
+                         IsTextLikelyGarbled(pageContent.Content)))
+                    {
+                        var cvOverlayPath = !string.IsNullOrWhiteSpace(imageOutputDirectory)
+                            ? Path.Combine(imageOutputDirectory, $"page{page.Number}_cv_audit.png")
+                            : null;
+                        cvAnalysis = _openCvService.AnalyzePdfPage(
+                            pdfFilePath,
+                            page.Number - 1,
+                            page.Width,
+                            page.Height,
+                            pageRotation,
+                            cvOverlayPath);
+
+                        if (cvAnalysis.Success && cvAnalysis.ColoredStrikeSegments.Count > 0)
+                        {
+                            MergeOpenCvStrikeLines(strikeLines, cvAnalysis.ColoredStrikeSegments);
+                            extraStrikeSegments.AddRange(cvAnalysis.ColoredStrikeSegments);
+                            streamWords = BuildStreamOrderedWords(page.Letters, strikeLines);
+                            pageContent = ExtractVectorPage(page, page.Letters, streamWords, pageRotation, extraStrikeSegments);
+                        }
+                    }
+
                     bool garbledVector = IsTextLikelyGarbled(pageContent.Content);
                     double pageArea = Math.Max(1.0, page.Width * page.Height);
                     bool hasLargeImage = extractedImages.Any(img => (img.BoundsWidth * img.BoundsHeight) / pageArea >= 0.30);
@@ -542,13 +594,16 @@ public class PdfExtractionService : IPdfExtractionService
                     _progressTracker?.UpdateProgress(jobId, page.Number, pageCount, "Checking extraction results");
                 }
 
+                string? prePopplerText = popplerPagesText != null && page.Number - 1 < popplerPagesText.Length
+                    ? popplerPagesText[page.Number - 1]
+                    : null;
                 PopplerAuditService.PopplerPageAudit? popAudit = null;
                 if (mode != ExtractionMode.FullAi &&
                     selectableChars >= MinSelectableCharsPerPage &&
                     pageContent.TableRows.Count > 0 &&
                     _popplerAuditService.IsAvailable)
                 {
-                    popAudit = _popplerAuditService.VerifyPage(pdfFilePath, page.Number, pageContent.TableRows);
+                    popAudit = _popplerAuditService.VerifyPage(pdfFilePath, page.Number, pageContent.TableRows, prePopplerText);
                 }
 
                 string? qualityIssue = null;
@@ -570,8 +625,15 @@ public class PdfExtractionService : IPdfExtractionService
                     // Skip giant CAD sheets here (CadDrawingOcrExtractor + Sdcb.PaddleOCR already handle them at high speed;
                     // use explicit ExtractionMode.PaddleVlOnly for full multi-panel A1 CAD VLM extraction).
                     bool isLargeCad = CadDrawingOcrExtractor.IsLargeCadSheet(page);
+                    bool cleanDigitalForNativeOnly =
+                        mode == ExtractionMode.NativeOnly &&
+                        selectableChars >= MinSelectableCharsPerPage &&
+                        !IsTextLikelyGarbled(pageContent.Content) &&
+                        pageContent.TableRows.Count > 0 &&
+                        pageContent.WordCount >= 20;
                     bool needsVlGridRefinement =
                         !isLargeCad &&
+                        !cleanDigitalForNativeOnly &&
                         (!string.IsNullOrWhiteSpace(qualityIssue) ||
                          pageContent.TableRows.Count == 0 ||
                          pageContent.ExtractionType.StartsWith("Scanned", StringComparison.OrdinalIgnoreCase) ||
@@ -598,8 +660,9 @@ public class PdfExtractionService : IPdfExtractionService
                             page.Number - 1,
                             pageContent,
                             streamWords,
-                            maxTokensOverride: 768,
-                            cancellationToken);
+                            maxTokensOverride: 512,
+                            cancellationToken,
+                            pdfPage: page);
 
                         if (vlAdopted)
                         {
@@ -727,7 +790,7 @@ public class PdfExtractionService : IPdfExtractionService
 
                     if (selectableChars >= MinSelectableCharsPerPage && pageContent.TableRows.Count > 0)
                     {
-                        popAudit ??= _popplerAuditService.VerifyPage(pdfFilePath, page.Number, pageContent.TableRows);
+                        popAudit ??= _popplerAuditService.VerifyPage(pdfFilePath, page.Number, pageContent.TableRows, prePopplerText);
                         if (popAudit is { Available: true, PopplerTokenCount: > 0 })
                         {
                             var missTag = popAudit.MissingSampleTokens.Count > 0
@@ -749,6 +812,28 @@ public class PdfExtractionService : IPdfExtractionService
                 pageContent.Images = extractedImages;
                 AttachEmbeddedImageReferences(page, streamWords, pageContent, extractedImages);
 
+                if (string.IsNullOrWhiteSpace(pageContent.StruckCellsMask) && pageContent.TableRows.Count > 0)
+                {
+                    var mask = new bool[pageContent.TableRows.Count][];
+                    bool anyStrikeMask = false;
+                    for (int rIdx = 0; rIdx < pageContent.TableRows.Count; rIdx++)
+                    {
+                        var rRow = pageContent.TableRows[rIdx];
+                        mask[rIdx] = new bool[rRow.Count];
+                        for (int cIdx = 0; cIdx < rRow.Count; cIdx++)
+                        {
+                            if (!string.IsNullOrEmpty(rRow[cIdx]) && rRow[cIdx].Contains("~~", StringComparison.Ordinal))
+                            {
+                                mask[rIdx][cIdx] = true;
+                                anyStrikeMask = true;
+                            }
+                        }
+                    }
+                    if (anyStrikeMask)
+                    {
+                        pageContent.StruckCellsMask = JsonSerializer.Serialize(mask);
+                    }
+                }
 
                 PdfPageAccuracyEstimator.Apply(pageContent, streamWords.Select(word => word.Text).ToList());
                 pageContent.ProcessingRoute = BuildProcessingRoute(
@@ -762,6 +847,49 @@ public class PdfExtractionService : IPdfExtractionService
                 fullTextBuilder.AppendLine($"--- Page {pageContent.PageNumber} ({pageContent.ExtractionType}) ---");
                 fullTextBuilder.AppendLine(pageContent.Content);
                 fullTextBuilder.AppendLine();
+            }
+
+            if (mode != ExtractionMode.FullAi && pages.Count > 0)
+            {
+                var consensusInputs = pages.Select(p => new PDF_AP.Core.Models.PageExtractionResult
+                {
+                    PageNumber = p.PageNumber,
+                    RouteUsed = p.ExtractionType,
+                    TableRows = p.TableRows.Select(r => new List<string>(r)).ToList(),
+                    AlignedText = p.Content,
+                    SourceWordCount = p.WordCount
+                }).ToList();
+
+                var consensusRules = PDF_AP.Core.Pipeline.AutonomousSelfLearner.LearnAndRepairFromDocumentConsensus(consensusInputs);
+                for (int idx = 0; idx < pages.Count; idx++)
+                {
+                    pages[idx].TableRows = consensusInputs[idx].TableRows;
+                    pages[idx].Content = PDF_AP.Core.Local.Vector2DGridExtractor.BuildAlignedText(pages[idx].TableRows);
+                }
+
+                if (consensusRules.Count > 0)
+                {
+                    foreach (var r in consensusRules)
+                    {
+                        autoLearnedRules.Add(new CorrectionRule
+                        {
+                            RuleType = r.Kind switch
+                            {
+                                PDF_AP.Core.Models.CorrectionKind.ForcePlain => CorrectionRuleType.ForcePlain,
+                                PDF_AP.Core.Models.CorrectionKind.ForceStrike => CorrectionRuleType.ForceStrike,
+                                PDF_AP.Core.Models.CorrectionKind.RenameHeader => CorrectionRuleType.RenameHeader,
+                                _ => CorrectionRuleType.ReplaceText
+                            },
+                            ColumnFilter = r.ColumnFilter,
+                            FindText = r.FindText,
+                            ReplaceWith = r.ReplaceWith,
+                            IsAutoLearned = true,
+                            Enabled = true,
+                            HitCount = 1
+                        });
+                    }
+                    notes.Add($"Self-learned {consensusRules.Count} consensus rule(s) across local pages.");
+                }
             }
 
             int aiPages = pages.Count(p =>
@@ -844,7 +972,8 @@ public class PdfExtractionService : IPdfExtractionService
         PdfPageContent pageContent,
         List<WordBox> streamWords,
         int? maxTokensOverride,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Page? pdfPage = null)
     {
         if (_paddleVlService == null) return false;
 
@@ -853,12 +982,33 @@ public class PdfExtractionService : IPdfExtractionService
             ? "OCR:"
             : "Table Recognition:";
 
-        var vlResult = await _paddleVlService.EnhanceGridAndAlignedTextAsync(
-            pdfFilePath,
-            zeroBasedPageIndex,
-            taskPrompt,
-            maxTokensOverride,
-            cancellationToken);
+        PaddleVlExtractionResult vlResult;
+        if (pdfPage != null && pageContent.TableRows.Count > 0 && streamWords.Count >= 10)
+        {
+            double leftPt = Math.Max(0, streamWords.Min(w => w.Left) - 12.0);
+            double bottomPt = Math.Max(0, streamWords.Min(w => w.Bottom) - 12.0);
+            double rightPt = Math.Min(pdfPage.Width, streamWords.Max(w => w.Right) + 12.0);
+            double topPt = Math.Min(pdfPage.Height, streamWords.Max(w => w.Top) + 12.0);
+            vlResult = await _paddleVlService.EnhanceRegionCropAsync(
+                pdfFilePath,
+                zeroBasedPageIndex,
+                leftPt,
+                bottomPt,
+                rightPt,
+                topPt,
+                taskPrompt,
+                maxTokensOverride,
+                cancellationToken);
+        }
+        else
+        {
+            vlResult = await _paddleVlService.EnhanceGridAndAlignedTextAsync(
+                pdfFilePath,
+                zeroBasedPageIndex,
+                taskPrompt,
+                maxTokensOverride,
+                cancellationToken);
+        }
 
         if (!vlResult.Success || vlResult.TableRows.Count == 0 || string.IsNullOrWhiteSpace(vlResult.AlignedText))
         {
@@ -1877,11 +2027,109 @@ public class PdfExtractionService : IPdfExtractionService
             return (zoneText, zoneRows, pageRotation != 0 ? $"Vector Multi-Zone (Rotated {pageRotation:0}°)" : "Vector (Multi-Zone Grid)");
         }
 
+        if (TryExtractProsePage(bodyWords, out var proseText, out var proseRows))
+        {
+            proseRows = AttachRunningBanners(proseRows, topHeader, bottomFooter);
+            proseText = BuildContentFromRows(proseRows);
+            notes.Add("Detected narrative prose/clause layout; preserved 1-column paragraphs.");
+            return (proseText, proseRows, pageRotation != 0 ? $"Vector Prose (Rotated {pageRotation:0}°)" : "Vector (Prose)");
+        }
+
         var (alignedText, tableRows) = ExtractColumnAlignedGrid(bodyWords);
         tableRows = AttachRunningBanners(tableRows, topHeader, bottomFooter);
         alignedText = BuildContentFromRows(tableRows);
         var modeLabel = pageRotation != 0 ? $"Vector (Rotated {pageRotation:0}°)" : "Vector (Column-Grid)";
         return (alignedText, tableRows, modeLabel);
+    }
+
+    private static bool TryExtractProsePage(List<WordBox> words, out string proseText, out List<List<string>> proseRows)
+    {
+        proseText = string.Empty;
+        proseRows = new List<List<string>>();
+        if (words.Count < 25) return false;
+
+        var heights = words.Select(w => w.Height).Where(h => h > 0).OrderBy(h => h).ToList();
+        double medianHeight = heights.Count > 0 ? heights[heights.Count / 2] : 8.0;
+        double yTol = Math.Clamp(medianHeight * 0.55, 1.8, 3.8);
+
+        var lines = new List<List<WordBox>>();
+        foreach (var w in words.OrderByDescending(w => (w.Bottom + w.Top) / 2.0).ThenBy(w => w.Left))
+        {
+            double wy = (w.Bottom + w.Top) / 2.0;
+            var targetLine = lines.FirstOrDefault(l => Math.Abs(l.Average(x => (x.Bottom + x.Top) / 2.0) - wy) <= yTol);
+            if (targetLine != null) targetLine.Add(w);
+            else lines.Add(new List<WordBox> { w });
+        }
+
+        if (lines.Count < 4) return false;
+
+        var wordCountsPerLine = lines.Select(l => l.Count).OrderBy(c => c).ToList();
+        int medianWordsPerLine = wordCountsPerLine[wordCountsPerLine.Count / 2];
+        if (medianWordsPerLine < 6) return false;
+
+        int lowerWordCount = words.Count(w =>
+        {
+            var clean = w.Text.Replace("~~", "").Trim();
+            return clean.Length >= 3 && Regex.IsMatch(clean, @"^[a-z]{3,}[.,;:)]*$");
+        });
+        if (lowerWordCount / (double)words.Count < 0.45) return false;
+
+        // Reject if most lines contain wide multi-column tabular gaps (> 2.8x medianHeight)
+        int multiGapLines = lines.Count(l =>
+        {
+            var ordered = l.OrderBy(w => w.Left).ToList();
+            int wideGaps = 0;
+            for (int i = 1; i < ordered.Count; i++)
+            {
+                if (ordered[i].Left - ordered[i - 1].Right > medianHeight * 2.8) wideGaps++;
+            }
+            return wideGaps >= 2;
+        });
+        if (multiGapLines > lines.Count * 0.35) return false;
+
+        var lineYs = lines.Select(l => l.Average(w => (w.Bottom + w.Top) / 2.0)).ToList();
+        var lineDiffs = new List<double>();
+        for (int i = 1; i < lineYs.Count; i++)
+        {
+            double dy = lineYs[i - 1] - lineYs[i];
+            if (dy > 2.0) lineDiffs.Add(dy);
+        }
+        double medianLineStep = lineDiffs.Count > 0 ? lineDiffs.OrderBy(d => d).ElementAt(lineDiffs.Count / 2) : medianHeight * 1.4;
+
+        var currentPara = new StringBuilder();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var lineStr = JoinWordsInReadingOrder(lines[i]);
+            if (string.IsNullOrWhiteSpace(lineStr)) continue;
+
+            if (currentPara.Length == 0)
+            {
+                currentPara.Append(lineStr);
+            }
+            else
+            {
+                double dy = lineYs[i - 1] - lineYs[i];
+                bool newPara = dy > medianLineStep * 1.55;
+                if (newPara)
+                {
+                    proseRows.Add(new List<string> { NormalizeSpaces(currentPara.ToString()) });
+                    currentPara.Clear();
+                    currentPara.Append(lineStr);
+                }
+                else
+                {
+                    currentPara.Append(' ').Append(lineStr);
+                }
+            }
+        }
+
+        if (currentPara.Length > 0)
+        {
+            proseRows.Add(new List<string> { NormalizeSpaces(currentPara.ToString()) });
+        }
+
+        proseText = BuildContentFromRows(proseRows);
+        return proseRows.Count > 0;
     }
 
     private static List<double> ClusterCoordinates(List<double> coords, double tolerance)

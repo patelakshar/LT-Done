@@ -1,135 +1,183 @@
-# LT3 (`PdfSolverMvc`) — Ready-to-Use Engineering PDF & CAD Table Extractor
+# LT-Done (`PdfSolverMvc`) — Engineering PDF & CAD Table Extraction Platform
 
-An all-in-one **.NET 11 ASP.NET Core MVC** web application for turning complex engineering PDFs into clean spreadsheets and Markdown tables — **no Python required, zero external database setup, runs out of the box.**
-
-Built to handle:
-- **Piping Material Specifications (PMS)** and multi-column datasheets (API 610 pump sheets, control specs)
-- **Large A1/A0 Engineering & CAD Drawings** (multi-panel layout: `TIE IN DETAILS`, `ALLOWABLE LOADS`, `Cable Tray`, `BILL OF MATERIAL`, `GENERAL NOTES`, `REVISION` & `TITLE BLOCK`)
-- **Crossed-out / Strikethrough Revisions** (`~~deleted text~~` detected from vector strokes, PDF annotations, and red/blue/dark pen pixels)
-- **Scanned Pages & Embedded Images** (real `.png` logos/drawings placed directly inside Excel `.xlsx` cells and browser views)
+An all-in-one **.NET 11 ASP.NET Core MVC** web application built to extract complex engineering PDFs (Piping Material Specifications, API 610 datasheets, multi-panel A1/A0 CAD drawings, revision markups, and scanned tables) into structured CSV, formatted Excel workbooks with embedded images, and Markdown tables — **no Python required, zero external database setup, runs immediately after clone.**
 
 ---
 
-## Quick Start (Ready to Use in 3 Steps)
+## System Architecture Flowchart
+
+```mermaid
+flowchart TD
+    A["Upload Engineering PDFs (Single or Batch <= 100 MB)"] --> B{"Select Extraction Mode"}
+
+    B -->|"Mode 1: Local PDF Only (NativeOnly)"| C["Unified Local Engine (PDF_Mangal + Image Extractor)"]
+    B -->|"Mode 2: Smart Hybrid Auto (TokenSaver)"| D["Local Grid / OpenCV / PaddleOCR + Gemini Fallback"]
+    B -->|"Mode 3: Gemini AI Only"| E["Gemini Vision AI (Every Page)"]
+    B -->|"Mode 4: PaddleOCR-VL-1.8 Only"| F["Local VLM (llama-server GGUF)"]
+
+    C --> C1["PdfPig Digital Glyphs + Vector Segments + Annots"]
+    C1 --> C2["VisualWordBuilder + StrikeDetector (~~deleted~~)"]
+    C2 --> C3{"Page Structure Classifier"}
+
+    C3 -->|"API-610 Form (1..N rows)"| C4["Api610DatasheetExtractor"]
+    C3 -->|"Full Bounded 2D Grid"| C5["Vector2DGridExtractor (Per-Band Columns)"]
+    C3 -->|"Twin Ledger Panels / Mixed Blocks"| C6["XY-Cut Spatial Regions + Two-Zone Splitter"]
+    C3 -->|"Scanned / Corrupt Font / Garbled"| C7["Split Best-of-3 OCR Router"]
+
+    C7 --> C7a["Bordered Scans -> OpenCV Cell Crop -> PaddleOCR Rec-Only"]
+    C7 --> C7b["Borderless Scans -> PaddleOCR Det + Rec"]
+    C7 --> C7c["Complex Tables -> Cropped PaddleOCR-VL-1.8 GGUF (OTSL)"]
+    C7 --> C7d["Forms / Handwriting -> Chandra OCR-2 (Ollama)"]
+
+    C4 & C5 & C6 & C7a & C7b & C7c & C7d --> G["WordConservationGate + PageQualityAuditor (0-100 Score)"]
+    D & E & F --> G
+
+    G --> H["AlignmentGuard (Row/Col Shift & Header Repair)"]
+    H --> I["Embedded Photo & Logo Extraction + Cell Anchoring"]
+    I --> J["AutonomousSelfLearner + SQLite CorrectionMemory"]
+    J --> K["Interactive Review UI + Exports (.csv, .xlsx, .md, .json)"]
+```
+
+---
+
+## Local 2D Anti-Misalignment Pipeline
+
+```mermaid
+flowchart LR
+    P["Page Vectors (HSeg x VSeg) + VisualWords"] --> S{"CrossesTextMidBand Check"}
+    S -->|"Real Table Line"| H1["Keep Horizontal Rule"]
+    S -->|"Text Strike Line"| H2["Mark ~~Struck~~ Span"]
+    H1 --> R{"2D Bounding Validation"}
+    R -->|"Clipped Prose / Unruled Frame"| XY["XY-Cut Splitter + ShouldAllowVerticalSplit"]
+    R -->|"True Closed Grid (Smashing == 0)"| G2D["Per-Band Active Vertical Columns"]
+    XY -->|"Unified Wide Table (Inner Rule Crosses splitX)"| KR["Preserve Single Unified Row"]
+    XY -->|"Independent Side-by-Side Tables"| SP["Extract Each Panel Block Separately"]
+    KR & SP & G2D --> CA["Compact Matrix Anchor Re-Split (5-Char Codes / Dense Values)"]
+    CA --> AG["AlignmentGuard + Header Normalization"]
+```
+
+---
+
+## Key Capabilities
+
+- **Piping Material Specifications (PMS) & Branch Matrices:** Separates multi-page class indexes (34+ columns), `Design limits` pressure/temperature tables, borderless 15–22 column branch matrices, `Table of schedules`, and twin side-by-side ledger tables without Left/Right row collisions or column collapses.
+- **API-610 & Twin-Panel Engineering Datasheets:** Handles numbered `1..N` form gutters across multi-page continuations with left/right parameter alignment.
+- **Strikethrough & Revision Audit (`~~old~~ new`):** Detects vector strikes, slanted red/blue CAD strike strokes, `/StrikeOut` PDF annotations, and OpenCV HSV/dark pen lines (`StruckCellsMask`), supporting both **Audit CSV/Excel** and **Exclude Crossed-Out (`excludeStruck=true`)** clean exports.
+- **CAD Multi-Panel Drawings:** Supports A1/A0 engineering drawings (`TIE IN DETAILS`, `ALLOWABLE LOADS`, `Cable Tray`, `BILL OF MATERIAL`, `GENERAL NOTES`, `TITLE BLOCK`) with vector border + cropped PaddleOCR + VLM OTSL cell fusion.
+- **Autonomous Self-Learning & SQLite Correction Memory:** Automatically learns safe alphabetic OCR consensus fixes and header repairs across pages, persists them in SQLite (`pdfsolver.db`), and learns from user inline edits while ignoring numeric values and tag IDs (`TIE-004`, `31008N`).
+- **Embedded Logos & Technical Photos:** Extracts PNG logos/sketches from PDFs and embeds them inside the corresponding Excel `.xlsx` cell coordinates without inserting `[IMG:]` clutter into table text.
+
+---
+
+## Extraction Modes
+
+| Mode | Enum / UI Label | Pipeline & Engines | Offline? |
+| :--- | :--- | :--- | :--- |
+| **Mode 1 (`NativeOnly`)** | `3) Local PDF Only (Unified 2D + Strike + Self-Learning OCR)` | Merged unified local engine: `Vector2DGridExtractor`, `Api610DatasheetExtractor`, `XY-Cut`, `Two-Zone`, `AlignmentGuard`, `Split PaddleOCR`, `OpenCvSharp4`, `Poppler`, `AutonomousSelfLearner`, optional local `VL-1.8` & `Chandra`, plus embedded images. | Yes |
+| **Mode 2 (`TokenSaver`)** | `1) Smart Hybrid Auto (Unified Local + Gemini Token Saver)` *(Default)* | Runs local extraction + OpenCV + Poppler + PaddleOCR first; calls Google Gemini Vision only when a page fails local word/quality verification. | Only for fallback pages |
+| **Mode 3 (`FullAi`)** | `2) Gemini AI Only (Every Page)` | Sends every page directly to Google Gemini Vision AI. | No (API key required) |
+| **Mode 4 (`PaddleVlOnly`)** | `4) PaddleOCR-VL-1.8 GGUF Only (Local VLM + Correction Memory)` | Runs local `PaddleOCR-VL-1.8-GGUF` (`llama-server`) across every page + SQLite `CorrectionMemory`. | Yes (after 1-time VLM install) |
+
+---
+
+## Quick Start
 
 ### Prerequisites
 - **[.NET 11 SDK](https://dotnet.microsoft.com/download)** (`11.0.100` or newer)
 
-### 1. Clone & Open the Project
+### 1. Clone & Build
 ```bash
-git clone https://github.com/Shivangiparmar10/LT3.git
-cd LT3
+git clone https://github.com/patelakshar/LT-Done.git
+cd LT-Done
+dotnet restore PdfSolverMvc.sln
 ```
 
-### 2. Run the Web App Immediately
+### 2. Run the Web App
 ```bash
 dotnet run --project PdfSolverMvc
 ```
-The terminal shows the local URLs (by default `https://localhost:56199` / `http://localhost:56200` from `launchSettings.json`, or pass `--urls http://localhost:5050`).
+Open **https://localhost:56199** (or **http://localhost:56200**).
+On first startup the app automatically creates SQLite (`pdfsolver.db`), runs schema migrations, creates `UploadedPdfs/` and `PdfPageJsonResponses/`, and seeds default Correction Memory rules.
 
-Everything initializes automatically on first startup:
-- Creates SQLite database `pdfsolver.db`
-- Auto-migrates required columns
-- Seeds **Correction Memory** engineering OCR & header alignment rules automatically
-
-### 3. Run the Automated Tests
+### 3. Run All Automated Tests
 ```bash
 dotnet test PdfSolverMvc.sln
 ```
-Includes **86 automated xUnit tests** covering `PdfPig`, `OpenCvSharp4`, `Sdcb.PaddleOCR`, CAD multi-panel extraction, OTSL VLM parsing, strikethrough rules, CSV/Excel/Markdown export, and Correction Memory.
+Covers **92 xUnit tests** (Vector 2D grid, XY-Cut & twin-ledger separation, API-610 datasheets, strikethrough & OTSL parsing, OpenCV preprocessing, CAD drawings, Poppler audits, autonomous self-learning, SQLite schema/memory, and CSV/Excel/Markdown exports).
 
 ---
 
-## How Extraction Works (In Simple Words)
+## Optional Local VLM & Cloud Add-Ons
 
-1. **Digital PDFs (`PdfPig`)**: Reads exact character `(X, Y)` coordinates, vector borders, and strike lines directly in C#.
-   - Side-by-side datasheets → `PdfDatasheetExtractor`
-   - Bordered specification tables → `PdfPigGridExtractor`
-   - Large A1/A0 CAD drawings → `CadDrawingOcrExtractor` (vector borders + cropped `Sdcb.PaddleOCR` + borderless cell verification)
-2. **Scanned Pages & Colored Strikes (`OpenCvSharp4` + `Sdcb.PaddleOCR`)**: Detects red/blue/black strikethrough lines in images, deskews tilted scans, and runs offline CPU OCR + SLANet table reconstruction.
-3. **Optional Independent Audit (`Poppler pdftotext`)**: If `pdftotext` is installed on PATH, cross-checks word coverage locally.
-4. **Optional Vision AI Fallback**: Uses either local **PaddleOCR-VL-1.8-GGUF** (auto-managed inside the app) or **Google Gemini Vision** only when needed or chosen.
-5. **Smart Correction Memory**: Applies saved engineering text fixes, merged/centered headers (`ALLOWABLE LOADS`, `FORCES(KN)`, `MOMENTS(KNm)`), and learns safely from your inline cell edits.
+All NuGet dependencies (`UglyToad.PdfPig`, `OpenCvSharp4`, `Sdcb.PaddleOCR`, `PDFtoImage`, `SkiaSharp`, EF Core SQLite) restore and run locally out of the box. Large model weights are excluded from Git (>100 MB limit) and optional:
 
----
-
-## Extraction Modes (Pick on Upload Page)
-
-| Mode | UI Option | How It Works | Internet Needed? |
-| :--- | :--- | :--- | :--- |
-| **Mode 2 (Default)** | `1) Smart Hybrid Auto (Local Fast + Gemini Token Saver)` | Uses local C# engines (`PdfPig` + `OpenCV` + `PaddleOCR`) first; calls Gemini only if a page fails local quality checks (when key configured). | Only for difficult fallback pages |
-| **Mode 3** | `2) Gemini AI Only (Every Page)` | Sends every page to Google Gemini Vision AI. | Yes (requires API key) |
-| **Mode 1** | `3) Fast Local Only (PdfPig + OpenCV + Poppler + PaddleOCR)` | 100% offline local extraction with zero cloud calls. | No |
-| **Mode 4** | `4) PaddleOCR-VL-1.8 GGUF Only (Local VLM + Correction Memory)` | Runs the local Vision-Language model (`PaddleOCR-VL-1.8-GGUF`) across all pages/CAD panels + Correction Memory. | No (after 1-time model install) |
-
----
-
-## Optional Add-Ons (Inside the App — Zero Complex Setup)
-
-### A. Built-In Local VLM (`PaddleOCR-VL-1.8-GGUF`) — 1-Click Install
-Because GGUF weights (~1.8 GB total) exceed GitHub's 100 MB file limit, model weights are **not** stored inside this Git repo.
-To use **Mode 4**, simply:
-1. Run the app and click **AI Engine** in the top navigation bar.
-2. Click **Install & Auto-Start** — the app downloads the GGUF model, projector (`mmproj`), and `llama.cpp` Windows runtime into `PdfSolverMvc/Models/PaddleOCR-VL-1.8-GGUF/` and manages `llama-server` automatically inside the app lifecycle (lazy-started only when needed).
-
-### B. Google Gemini Cloud AI (Optional)
-Create **`PdfSolverMvc/appsettings.Development.json`** *(gitignored, so your keys stay private)*:
-```json
-{
-  "Gemini": {
-    "Enabled": true,
-    "ApiKeys": [
-      "YOUR_GEMINI_API_KEY"
-    ],
-    "Model": "gemini-3.8-flash",
-    "FallbackModel": "gemini-3.5-flash",
-    "FallbackModels": [ "gemini-3.5-flash", "gemini-3-flash-preview" ]
-  }
-}
-```
-*(You can also use environment variables `GEMINI_API_KEY` or `GEMINI_API_KEYS`.)*
-
-### C. Poppler `pdftotext` (Optional)
-- **Windows**: Install Poppler and add its `bin` folder to `PATH` (if skipped, the app still runs cleanly without Poppler).
-- **macOS**: `brew install poppler`
+1. **Built-In `PaddleOCR-VL-1.8-GGUF` (`llama-server`)**: Open the app → click **AI Engine** in the navigation bar → click **Install & Auto-Start** (downloads weights & `llama-server` into `PdfSolverMvc/Models/PaddleOCR-VL-1.8-GGUF/` and `PdfSolverMvc/Tools/llama.cpp/`, listening on `http://127.0.0.1:8118/v1`).
+2. **Optional `Chandra OCR-2` (`Ollama`)**:
+   ```bash
+   ollama pull ahmgam/chandra-ocr-2:q3
+   ```
+   Auto-detected on `http://127.0.0.1:11434`.
+3. **Optional Google Gemini Cloud AI**: Create `PdfSolverMvc/appsettings.Development.json` *(gitignored)*:
+   ```json
+   {
+     "Gemini": {
+       "Enabled": true,
+       "ApiKeys": [ "YOUR_GEMINI_API_KEY" ],
+       "Model": "gemini-3.8-flash",
+       "FallbackModel": "gemini-3.5-flash",
+       "FallbackModels": [ "gemini-3.5-flash", "gemini-3-flash-preview" ]
+     }
+   }
+   ```
+4. **Optional Poppler (`pdftotext`)**: `brew install poppler` (macOS) or add Poppler `bin/` to `PATH` (Windows) for extra word-coverage cross-checks.
 
 ---
 
-## Features You Get on Every Extracted PDF
-
-- **Interactive Grid View**: Edit any cell or click/add rules directly to **Correction Memory** (Find & Replace, Rename Header, Force Plain/Strike, Move Rows/Columns, Merge & Center Blocks).
-- **Markdown View (`.md`)**: Inspect clean rendered Markdown tables directly in the Details view.
-- **One-Click Exports**:
-  - **CSV (`.csv`)** — normalized UTF-8 BOM columns
-  - **Excel (`.xlsx`)** — real `.png` images anchored inside matching cells, `<strike/>` formatting, red/blue colors, and merged headers
-  - **Aligned Plaintext (`.txt`)**
-  - **Exclude Crossed-Out Option** (`excludeStruck=true`) on exports
-  - **Page Classification JSON** saved in `Storage:JsonExportFolder` (`PdfPageJsonResponses/` by default)
-
----
-
-## Folder Structure
+## Project Structure
 
 ```text
-LT3/
-├── PdfSolverMvc.sln                         # .NET 11 solution
-├── README.md                                # This guide
-├── .gitignore                               # Ignores build outputs, DB, uploads, secrets & GGUF >100 MB
-├── PdfSolverMvc/                            # ASP.NET Core MVC Web Application
-│   ├── Program.cs                           # Startup, DI, SQLite auto-migration & rule seeding
-│   ├── appsettings.json                     # Clean safe defaults (ready to clone & run)
-│   ├── Controllers/PdfController.cs         # Upload, Index, Details, Exports, Inline Edit & Rules
-│   ├── Data/AppDbContext.cs                 # EF Core + SQLite context
-│   ├── Models/                              # Document records, ExtractionMode, CorrectionRule
-│   ├── Services/                            # PdfPig, OpenCV, Sdcb.PaddleOCR, PaddleVL, Gemini, Exports, CorrectionMemory
-│   └── Views/                               # Bootstrap 5 UI (Upload, Index, Details + AI Engine Modal)
-└── PdfSolverMvc.Tests/                      # 86 xUnit tests
+LT-Done/
+├── PdfSolverMvc.sln                            # .NET 11 solution (Web App + Unified Engine + Tests)
+├── README.md                                   # Documentation & architecture flowcharts
+├── .gitignore                                  # Excludes build outputs, SQLite DB, secrets & GGUF models
+├── PDF_Mangal/                                 # Unified PDF extraction library (used by Local PDF Only)
+│   ├── Local/
+│   │   ├── AlignmentGuard.cs                   # Leading-empty row shift & phantom column repair
+│   │   ├── Api610DatasheetExtractor.cs         # Numbered 2-panel API-610 datasheet extractor
+│   │   ├── CadPanelHelper.cs                   # Multi-panel CAD drawing region detector
+│   │   ├── OpenCvFastAnalyzer.cs               # Fast HSV red/blue/black strike & grid analyzer
+│   │   ├── PageQualityAuditor.cs               # Page quality scoring (0-100) & anomaly flags
+│   │   ├── PdfHealthInspector.cs               # Font/CID corruption & scan triage
+│   │   ├── PopplerBatchAuditor.cs              # Batched pdftotext word audit
+│   │   ├── StrikeDetector.cs                   # Vector, annotation & pixel strikethrough detector
+│   │   ├── Vector2DGridExtractor.cs            # 2D Grid, XY-Cut, Two-Zone & Compact Matrix engine
+│   │   ├── VisualWordBuilder.cs                # Visual (Y, X) word reconstruction + vector symbols
+│   │   └── WordConservationGate.cs             # Source-to-output word conservation verifier
+│   ├── Paddle/
+│   │   ├── PaddleSplitOcrEngine.cs             # Crop Rec-Only & Det+Rec PaddleOCR engine
+│   │   ├── PaddleVlClient.cs                   # PaddleOCR-VL-1.8-GGUF OTSL client
+│   │   └── StructuredTableParser.cs            # OTSL / HTML / Markdown table parser
+│   ├── Chandra/
+│   │   └── ChandraClient.cs                    # Chandra OCR-2 (Ollama / vLLM) client
+│   └── Pipeline/
+│       ├── AutonomousSelfLearner.cs            # Stage-upgrade & consensus self-learning rule engine
+│       ├── CorrectionApplier.cs                # Applies CorrectionMemory rules pre/post-export
+│       ├── OutputExporter.cs                   # .xlsx, .csv, .md, and .audit.json exporter
+│       ├── SplitBestOf3RegionExtractor.cs      # Split region & sub-panel fusion router
+│       └── UnifiedPdfExtractor.cs              # Parallel orchestrator & Best-of-3 page pipeline
+├── PdfSolverMvc/                               # ASP.NET Core MVC web app
+│   ├── Program.cs                              # DI registration, SQLite setup & rule seeding
+│   ├── appsettings.json                        # Safe default configuration (no API keys committed)
+│   ├── Controllers/PdfController.cs            # Upload, Index, Details, Exports, Inline Edits, Rules
+│   ├── Data/AppDbContext.cs                    # Entity Framework Core SQLite context
+│   ├── Models/                                 # ExtractionMode, PdfDocumentRecord, CorrectionRule
+│   ├── Services/                               # PdfExtractionService, PdfMangalService, Exports, Memory
+│   └── Views/                                  # Bootstrap 5 views (Upload, Index, Details, AI Engine)
+└── PdfSolverMvc.Tests/                         # 92 xUnit integration & unit tests
 ```
 
 ---
 
-## License / Tech Stack
-- **.NET 11 / ASP.NET Core MVC / EF Core SQLite**
-- **`UglyToad.PdfPig`** (`0.1.16`), **`PDFtoImage`** (`4.1.0`) / **SkiaSharp**
-- **`Sdcb.OpenCvSharp4`** & **`Sdcb.PaddleOCR`** (`3.3.1`)
-- **Built-in OpenXML** (`.xlsx` with embedded images, no paid Office libraries needed)
+## Companion Standalone Tool
+
+The standalone CLI + Web extraction engine without MVC database dependencies lives in the companion repository **[PDF_AP](https://github.com/patelakshar/PDF_AP)**.

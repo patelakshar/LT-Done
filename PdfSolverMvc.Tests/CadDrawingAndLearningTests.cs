@@ -13,6 +13,9 @@ using PdfSolverMvc.Controllers;
 using PdfSolverMvc.Data;
 using PdfSolverMvc.Models;
 using PdfSolverMvc.Services;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Fonts.Standard14Fonts;
+using UglyToad.PdfPig.Writer;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -395,8 +398,8 @@ public class CadDrawingAndLearningTests
         {
             var modelFile = Path.Combine(tempDir, "PaddleOCR-VL-1.8-GGUF.gguf");
             var mmprojFile = Path.Combine(tempDir, "PaddleOCR-VL-1.8-GGUF-mmproj.gguf");
-            var cliFile = Path.Combine(tempDir, "llama-mtmd-cli.exe");
-            var srvFile = Path.Combine(tempDir, "llama-server.exe");
+            var cliFile = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "llama-mtmd-cli.exe" : "llama-mtmd-cli");
+            var srvFile = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "llama-server.exe" : "llama-server");
             File.WriteAllText(modelFile, string.Empty);
             File.WriteAllText(mmprojFile, string.Empty);
             File.WriteAllText(cliFile, string.Empty);
@@ -506,6 +509,18 @@ public class CadDrawingAndLearningTests
             int? maxTokensOverride = null,
             CancellationToken cancellationToken = default) =>
             EnhanceGridAndAlignedTextAsync(string.Empty, 0, taskPrompt, maxTokensOverride, cancellationToken);
+
+        public Task<PaddleVlExtractionResult> EnhanceRegionCropAsync(
+            string pdfFilePath,
+            int zeroBasedPageIndex,
+            double leftPt,
+            double bottomPt,
+            double rightPt,
+            double topPt,
+            string taskPrompt = "Table Recognition:",
+            int? maxTokensOverride = null,
+            CancellationToken cancellationToken = default) =>
+            EnhanceGridAndAlignedTextAsync(pdfFilePath, zeroBasedPageIndex, taskPrompt, maxTokensOverride, cancellationToken);
     }
 
     [Fact]
@@ -581,6 +596,127 @@ public class CadDrawingAndLearningTests
         public Task<PaddleVlExtractionResult> EnhanceImageCropAsync(
             byte[] pngBytes, string taskPrompt = "Table Recognition:", int? maxTokensOverride = null, CancellationToken cancellationToken = default) =>
             EnhanceGridAndAlignedTextAsync(string.Empty, 0, taskPrompt, maxTokensOverride, cancellationToken);
+
+        public Task<PaddleVlExtractionResult> EnhanceRegionCropAsync(
+            string pdfFilePath, int zeroBasedPageIndex, double leftPt, double bottomPt, double rightPt, double topPt,
+            string taskPrompt = "Table Recognition:", int? maxTokensOverride = null, CancellationToken cancellationToken = default) =>
+            EnhanceGridAndAlignedTextAsync(pdfFilePath, zeroBasedPageIndex, taskPrompt, maxTokensOverride, cancellationToken);
+    }
+
+    [Fact]
+    public async Task ExtractionMode_NativeOnly_MergedWithUnifiedLocal_ExtractsAndPreservesStrikesCleanly()
+    {
+        var pdfPath = Path.Combine(Path.GetTempPath(), $"lt3_pdf_unified_{Guid.NewGuid():N}.pdf");
+        try
+        {
+            using (var writer = new UglyToad.PdfPig.Writer.PdfDocumentBuilder())
+            {
+                var font = writer.AddStandard14Font(UglyToad.PdfPig.Fonts.Standard14Fonts.Standard14Font.Helvetica);
+                var p = writer.AddPage(595, 842);
+                p.DrawLine(new UglyToad.PdfPig.Core.PdfPoint(40, 740), new UglyToad.PdfPig.Core.PdfPoint(500, 740));
+                p.DrawLine(new UglyToad.PdfPig.Core.PdfPoint(40, 710), new UglyToad.PdfPig.Core.PdfPoint(500, 710));
+                p.DrawLine(new UglyToad.PdfPig.Core.PdfPoint(40, 680), new UglyToad.PdfPig.Core.PdfPoint(500, 680));
+                p.DrawLine(new UglyToad.PdfPig.Core.PdfPoint(40, 680), new UglyToad.PdfPig.Core.PdfPoint(40, 740));
+                p.DrawLine(new UglyToad.PdfPig.Core.PdfPoint(240, 680), new UglyToad.PdfPig.Core.PdfPoint(240, 740));
+                p.DrawLine(new UglyToad.PdfPig.Core.PdfPoint(500, 680), new UglyToad.PdfPig.Core.PdfPoint(500, 740));
+                p.AddText("Item", 10, new UglyToad.PdfPig.Core.PdfPoint(50, 720), font);
+                p.AddText("Rating", 10, new UglyToad.PdfPig.Core.PdfPoint(250, 720), font);
+                p.AddText("Valve-A", 10, new UglyToad.PdfPig.Core.PdfPoint(50, 690), font);
+                p.AddText("300#", 10, new UglyToad.PdfPig.Core.PdfPoint(250, 690), font);
+                p.SetStrokeColor(220, 0, 0);
+                p.DrawLine(new UglyToad.PdfPig.Core.PdfPoint(48, 693.5), new UglyToad.PdfPig.Core.PdfPoint(92, 693.5));
+                File.WriteAllBytes(pdfPath, writer.Build());
+            }
+
+            var svc = new PdfExtractionService(
+                NullLogger<PdfExtractionService>.Instance,
+                pdfMangalService: new PdfMangalService());
+
+            var res = await svc.ExtractAsync(pdfPath, ExtractionMode.NativeOnly);
+            Assert.Equal("Processed", res.Status);
+            Assert.Single(res.Pages);
+            Assert.Contains("~~Valve-A~~", res.Pages[0].Content);
+            Assert.NotNull(res.Pages[0].StruckCellsMask);
+            Assert.Equal(100.0, res.Pages[0].WordAccuracy);
+        }
+        finally
+        {
+            if (File.Exists(pdfPath)) File.Delete(pdfPath);
+        }
+    }
+
+    [Fact]
+    public void PDF_Mangal_AutonomousSelfLearner_And_AlignmentGuard_SelfCorrectWithoutBreakingCodes()
+    {
+        // 1) Self-learning consensus typo test (OCR page has "STAINIESS", 3 sibling occurrences have "STAINLESS")
+        var p1 = new PDF_AP.Core.Models.PageExtractionResult
+        {
+            PageNumber = 1,
+            RouteUsed = "PaddleOCR-Det+Rec (4 lines)",
+            TableRows = new List<List<string>>
+            {
+                new() { "Sr", "Pipe Class", "Material", "Rating", "" },
+                new() { "1", "31008N", "STAINLESS", "150", "" },
+                new() { "2", "31009N", "STAINLESS", "300", "" },
+                new() { "3", "31007N", "STAINLESS", "150", "" },
+                new() { "", "4", "31010N", "STAINIESS", "600" } // shifted right +1 AND contains typo!
+            }
+        };
+
+        PDF_AP.Core.Local.AlignmentGuard.RepairPageAlignment(p1);
+        var learned = PDF_AP.Core.Pipeline.AutonomousSelfLearner.LearnAndRepairFromDocumentConsensus(new[] { p1 });
+
+        Assert.Equal(4, p1.TableRows[0].Count); // trailing phantom empty col trimmed
+        Assert.Equal("4", p1.TableRows[4][0]);  // shifted row realigned cleanly under "Sr"
+        Assert.Equal("STAINLESS", p1.TableRows[4][2]); // typo auto-fixed
+        Assert.Equal("31008N", p1.TableRows[1][1]); // codes with digits untouched
+        Assert.Contains(learned, r => r.FindText == "STAINIESS" && r.ReplaceWith == "STAINLESS");
+    }
+
+    [Fact]
+    public async Task PDF_Mangal_Service_LoadsRulesFromSqliteCorrectionMemory()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite("Data Source=:memory:")
+            .Options;
+        await using var db = new AppDbContext(options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+        CorrectionMemoryService.EnsureSchemaAndSeed(db);
+
+        db.CorrectionRules.Add(new CorrectionRule
+        {
+            RuleType = CorrectionRuleType.ReplaceText,
+            FindText = "CS-SEAMLESS",
+            ReplaceWith = "ASTM A106 GR.B",
+            Enabled = true,
+            IsAutoLearned = true,
+            CreatedAtUtc = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var pdfPath = Path.Combine(Path.GetTempPath(), $"lt3_sql_mem_{Guid.NewGuid():N}.pdf");
+        try
+        {
+            using (var writer = new UglyToad.PdfPig.Writer.PdfDocumentBuilder())
+            {
+                var font = writer.AddStandard14Font(UglyToad.PdfPig.Fonts.Standard14Fonts.Standard14Font.Helvetica);
+                var p = writer.AddPage(595, 842);
+                p.AddText("Pipe Spec", 10, new UglyToad.PdfPig.Core.PdfPoint(50, 720), font);
+                p.AddText("CS-SEAMLESS", 10, new UglyToad.PdfPig.Core.PdfPoint(180, 720), font);
+                File.WriteAllBytes(pdfPath, writer.Build());
+            }
+
+            var memSvc = new CorrectionMemoryService(db);
+            var mangal = new PdfMangalService(correctionMemory: memSvc);
+            var res = await mangal.ExtractAsync(pdfPath, ExtractionMode.NativeOnly);
+
+            Assert.Contains("ASTM A106 GR.B", res.Pages[0].Content);
+        }
+        finally
+        {
+            if (File.Exists(pdfPath)) File.Delete(pdfPath);
+        }
     }
 
     private sealed class StubExtractionService : IPdfExtractionService
@@ -676,6 +812,75 @@ public class CadDrawingAndLearningTests
         Assert.Null(learnedTag);
         var learnedWord = await memory.LearnFromCellEditAsync("NOTES", "CUSTOM_TYPO_AAA", "CUSTOM_FIXED_BBB");
         Assert.NotNull(learnedWord);
+    }
+
+    [Fact]
+    public async Task PdfMangalService_SideBySideLedgerAndCompactCodes_ProducesAlignedCsvWithoutCollisions()
+    {
+        var tempPdf = Path.Combine(Path.GetTempPath(), $"lt3_mangal_align_{Guid.NewGuid():N}.pdf");
+        try
+        {
+            var builder = new PdfDocumentBuilder();
+            var font = builder.AddStandard14Font(Standard14Font.Helvetica);
+            var page = builder.AddPage(842, 595);
+
+            // Ledger horizontal rules spanning full width + center panel divider at x=360 + disjoint headers
+            for (int i = 0; i < 10; i++)
+            {
+                double y = 522 - i * 16;
+                page.DrawLine(new PdfPoint(40, y), new PdfPoint(760, y));
+            }
+            page.DrawLine(new PdfPoint(360, 360), new PdfPoint(360, 522));
+            page.DrawLine(new PdfPoint(50, 504), new PdfPoint(320, 504));
+            page.DrawLine(new PdfPoint(385, 504), new PdfPoint(740, 504));
+
+            // Left table: Component descriptions
+            page.AddText("CODE", 7, new PdfPoint(55, 508), font);
+            page.AddText("DESC", 7, new PdfPoint(110, 508), font);
+            page.AddText("MAT", 7, new PdfPoint(220, 508), font);
+            page.AddText("FLWS", 7, new PdfPoint(55, 492), font);
+            page.AddText("Flange sw", 7, new PdfPoint(110, 492), font);
+            page.AddText("ASTM A105N", 7, new PdfPoint(220, 492), font);
+            page.AddText("CAS6", 7, new PdfPoint(55, 476), font);
+            page.AddText("Cap sw cl 6000", 7, new PdfPoint(110, 476), font);
+            page.AddText("ASTM A105N", 7, new PdfPoint(220, 476), font);
+
+            // Right table: Compact 5-char code matrix on slightly different vertical offsets
+            page.AddText("ITEM", 6, new PdfPoint(390, 508), font);
+            page.AddText("MESC", 6, new PdfPoint(475, 508), font);
+            page.AddText("15", 6, new PdfPoint(520, 508), font);
+            page.AddText("20", 6, new PdfPoint(542, 508), font);
+            page.AddText("25", 6, new PdfPoint(564, 508), font);
+            page.AddText("Blind flange", 6, new PdfPoint(390, 493), font);
+            page.AddText("766510", 6, new PdfPoint(475, 493), font);
+            page.AddText("5001S", 6, new PdfPoint(520, 493), font);
+            page.AddText("5011S", 6, new PdfPoint(542, 493), font);
+            page.AddText("5021S", 6, new PdfPoint(564, 493), font);
+            page.AddText("Spacer ring", 6, new PdfPoint(390, 477), font);
+            page.AddText("768915", 6, new PdfPoint(475, 477), font);
+            page.AddText("5581S", 6, new PdfPoint(520, 477), font);
+            page.AddText("5621S", 6, new PdfPoint(542, 477), font);
+            page.AddText("5661S", 6, new PdfPoint(564, 477), font);
+
+            File.WriteAllBytes(tempPdf, builder.Build());
+
+            var service = new PdfMangalService();
+            var result = await service.ExtractAsync(tempPdf, ExtractionMode.NativeOnly);
+            Assert.Single(result.Pages);
+
+            var csvRows = CsvExportService.BuildNormalizedCsvRows(result.Pages[0]);
+            Assert.DoesNotContain(csvRows, r => r.Any(c => c.Contains("Flange sw")) && r.Any(c => c.Contains("Blind flange")));
+            var blindRow = csvRows.FirstOrDefault(r => r.Any(c => c.Contains("Blind flange")));
+            Assert.NotNull(blindRow);
+            Assert.Contains("766510", blindRow!);
+            Assert.Contains("5001S", blindRow!);
+            Assert.Contains("5011S", blindRow!);
+            Assert.Contains("5021S", blindRow!);
+        }
+        finally
+        {
+            if (File.Exists(tempPdf)) File.Delete(tempPdf);
+        }
     }
 
     private sealed class DummyWebHostEnvironment : IWebHostEnvironment

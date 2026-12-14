@@ -49,7 +49,7 @@ public class OpenCvVerificationService
         double pageHeightPt,
         double pageRotationDegrees = 0,
         string? auditOverlayOutputPath = null,
-        int dpi = 200)
+        int dpi = 140)
     {
         if (string.IsNullOrWhiteSpace(pdfFilePath) || !File.Exists(pdfFilePath) ||
             pageWidthPt <= 0 || pageHeightPt <= 0)
@@ -63,8 +63,7 @@ public class OpenCvVerificationService
 #pragma warning disable CA1416
             using var bmp = Conversion.ToImage(pdfStream, page: new Index(zeroBasedPageIndex), options: new RenderOptions(Dpi: dpi));
 #pragma warning restore CA1416
-            using var encoded = bmp.Encode(SKEncodedImageFormat.Png, 95);
-            using var src = Cv2.ImDecode(encoded.ToArray(), ImreadModes.Color);
+            using var src = BitmapToBgrMat(bmp);
             if (src.Empty())
             {
                 return new OpenCvPageAnalysis(false, 0, 0, 0, 0, 0, 0, new(), new(), new(), Error: "Empty rendered image.");
@@ -370,6 +369,20 @@ public class OpenCvVerificationService
         var result = new Mat();
         Cv2.CvtColor(merged, result, ColorConversionCodes.Lab2BGR);
         return result;
+    }
+
+    private static Mat BitmapToBgrMat(SKBitmap bmp)
+    {
+        if (bmp.ColorType == SKColorType.Bgra8888 || bmp.ColorType == SKColorType.Rgba8888)
+        {
+            using var raw = Mat.FromPixelData(bmp.Height, bmp.Width, MatType.CV_8UC4, bmp.GetPixels(), bmp.RowBytes);
+            var bgr = new Mat();
+            Cv2.CvtColor(raw, bgr, bmp.ColorType == SKColorType.Bgra8888 ? ColorConversionCodes.BGRA2BGR : ColorConversionCodes.RGBA2BGR);
+            return bgr;
+        }
+
+        using var encoded = bmp.Encode(SKEncodedImageFormat.Png, 95);
+        return Cv2.ImDecode(encoded.ToArray(), ImreadModes.Color);
     }
 
     private static SKBitmap MatToSkBitmap(Mat bgr)

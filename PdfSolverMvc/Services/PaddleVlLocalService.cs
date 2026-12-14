@@ -90,9 +90,9 @@ public sealed class PaddleVlLocalService : IPaddleVlLocalService, IDisposable
 
         _serverUrl = (section["ServerUrl"] ?? DefaultServerUrl).Trim().TrimEnd('/');
         _modelAlias = string.IsNullOrWhiteSpace(section["ModelAlias"]) ? DefaultModelAlias : section["ModelAlias"]!.Trim();
-        _renderDpi = Math.Clamp(section.GetValue<int?>("RenderDpi") ?? 220, 120, 320);
+        _renderDpi = Math.Clamp(section.GetValue<int?>("RenderDpi") ?? 170, 120, 260);
         _timeoutSeconds = Math.Clamp(section.GetValue<int?>("TimeoutSeconds") ?? 120, 15, 600);
-        _threads = Math.Clamp(section.GetValue<int?>("Threads") ?? Math.Max(2, Environment.ProcessorCount / 2), 1, 32);
+        _threads = Math.Clamp(section.GetValue<int?>("Threads") ?? Math.Clamp(Environment.ProcessorCount - 1, 2, 8), 1, 32);
         _maxTokens = Math.Clamp(section.GetValue<int?>("MaxTokens") ?? 4096, 512, 16384);
         _httpClient.Timeout = TimeSpan.FromMinutes(30);
     }
@@ -179,60 +179,77 @@ public sealed class PaddleVlLocalService : IPaddleVlLocalService, IDisposable
             }
 
             int port = serverUri.Port > 0 ? serverUri.Port : 8118;
-            var psi = new ProcessStartInfo(_serverExecutablePath)
+            ProcessStartInfo BuildServerPsi(bool cpuFallback)
             {
-                WorkingDirectory = Path.GetDirectoryName(_serverExecutablePath) ?? _modelDirectory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+                var serverPsi = new ProcessStartInfo(_serverExecutablePath)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(_serverExecutablePath) ?? _modelDirectory,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
 
-            psi.ArgumentList.Add("--model");
-            psi.ArgumentList.Add(_modelPath);
-            psi.ArgumentList.Add("--mmproj");
-            psi.ArgumentList.Add(_mmprojPath);
-            psi.ArgumentList.Add("--alias");
-            psi.ArgumentList.Add(_modelAlias);
-            psi.ArgumentList.Add("--host");
-            psi.ArgumentList.Add("127.0.0.1");
-            psi.ArgumentList.Add("--port");
-            psi.ArgumentList.Add(port.ToString());
-            psi.ArgumentList.Add("--ctx-size");
-            psi.ArgumentList.Add("4096");
-            psi.ArgumentList.Add("--threads");
-            psi.ArgumentList.Add(_threads.ToString());
-            psi.ArgumentList.Add("--parallel");
-            psi.ArgumentList.Add("1");
-
-            _logger.LogInformation("Starting managed in-app PaddleOCR-VL-1.8-GGUF runtime on 127.0.0.1:{Port}...", port);
-            _managedServerProcess = Process.Start(psi);
-            if (_managedServerProcess == null)
-            {
-                return;
+                serverPsi.ArgumentList.Add("--model");
+                serverPsi.ArgumentList.Add(_modelPath);
+                serverPsi.ArgumentList.Add("--mmproj");
+                serverPsi.ArgumentList.Add(_mmprojPath);
+                serverPsi.ArgumentList.Add("--alias");
+                serverPsi.ArgumentList.Add(_modelAlias);
+                serverPsi.ArgumentList.Add("--host");
+                serverPsi.ArgumentList.Add("127.0.0.1");
+                serverPsi.ArgumentList.Add("--port");
+                serverPsi.ArgumentList.Add(port.ToString());
+                serverPsi.ArgumentList.Add("--ctx-size");
+                serverPsi.ArgumentList.Add("2048");
+                serverPsi.ArgumentList.Add("--threads");
+                serverPsi.ArgumentList.Add(_threads.ToString());
+                serverPsi.ArgumentList.Add("--parallel");
+                serverPsi.ArgumentList.Add("1");
+                serverPsi.ArgumentList.Add("--jinja");
+                if (cpuFallback)
+                {
+                    serverPsi.ArgumentList.Add("--device");
+                    serverPsi.ArgumentList.Add("none");
+                    serverPsi.ArgumentList.Add("--no-mmproj-offload");
+                }
+                return serverPsi;
             }
 
-            _managedServerProcess.BeginOutputReadLine();
-            _managedServerProcess.BeginErrorReadLine();
-
-            // Wait up to 25 seconds for GGUF weights to finish loading into RAM
-            for (int attempt = 0; attempt < 50; attempt++)
+            foreach (bool cpuFallback in new[] { false, true })
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (_managedServerProcess.HasExited)
+                _logger.LogInformation("Starting managed in-app PaddleOCR-VL-1.8-GGUF runtime on 127.0.0.1:{Port} (cpuFallback={CpuFallback})...", port, cpuFallback);
+                _managedServerProcess = Process.Start(BuildServerPsi(cpuFallback));
+                if (_managedServerProcess == null)
                 {
-                    _logger.LogWarning("Managed PaddleOCR-VL-1.8-GGUF server exited early with code {Code}", _managedServerProcess.ExitCode);
-                    break;
-                }
-
-                _lastServerProbeUtc = DateTime.MinValue;
-                if (await ProbeServerAsync(cancellationToken))
-                {
-                    _logger.LogInformation("PaddleOCR-VL-1.8-GGUF in-app server is online.");
                     return;
                 }
 
-                await Task.Delay(500, cancellationToken);
+                _managedServerProcess.BeginOutputReadLine();
+                _managedServerProcess.BeginErrorReadLine();
+
+                // Wait up to 25 seconds for GGUF weights to finish loading into RAM
+                for (int attempt = 0; attempt < 50; attempt++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (_managedServerProcess.HasExited)
+                    {
+                        _logger.LogWarning("Managed PaddleOCR-VL-1.8-GGUF server exited early with code {Code}", _managedServerProcess.ExitCode);
+                        try { _managedServerProcess.Kill(entireProcessTree: true); } catch { }
+                        _managedServerProcess.Dispose();
+                        _managedServerProcess = null;
+                        break;
+                    }
+
+                    _lastServerProbeUtc = DateTime.MinValue;
+                    if (await ProbeServerAsync(cancellationToken))
+                    {
+                        _logger.LogInformation("PaddleOCR-VL-1.8-GGUF in-app server is online.");
+                        return;
+                    }
+
+                    await Task.Delay(500, cancellationToken);
+                }
             }
         }
         catch (Exception ex)
@@ -501,6 +518,86 @@ public sealed class PaddleVlLocalService : IPaddleVlLocalService, IDisposable
         }
         using var data = outBmp.Encode(SKEncodedImageFormat.Png, 95);
         return data.ToArray();
+    }
+
+    public async Task<PaddleVlExtractionResult> EnhanceRegionCropAsync(
+        string pdfFilePath,
+        int zeroBasedPageIndex,
+        double leftPt,
+        double bottomPt,
+        double rightPt,
+        double topPt,
+        string taskPrompt = "Table Recognition:",
+        int? maxTokensOverride = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_enabled || string.IsNullOrWhiteSpace(pdfFilePath) || !File.Exists(pdfFilePath))
+        {
+            return new PaddleVlExtractionResult(false, string.Empty, new(), new(), "None", Message: "PDF file not found or PaddleVL disabled.");
+        }
+
+        try
+        {
+            double pageW;
+            double pageH;
+            using (var doc = UglyToad.PdfPig.PdfDocument.Open(pdfFilePath, new UglyToad.PdfPig.ParsingOptions { UseLenientParsing = true }))
+            {
+                if (zeroBasedPageIndex < 0 || zeroBasedPageIndex >= doc.NumberOfPages)
+                {
+                    return new PaddleVlExtractionResult(false, string.Empty, new(), new(), "None", Message: "Page index out of range.");
+                }
+                var p = doc.GetPage(zeroBasedPageIndex + 1);
+                pageW = p.Width;
+                pageH = p.Height;
+            }
+
+            if (pageW <= 0 || pageH <= 0)
+            {
+                return new PaddleVlExtractionResult(false, string.Empty, new(), new(), "None", Message: "Invalid PDF page dimensions.");
+            }
+
+            using var pdfStream = File.OpenRead(pdfFilePath);
+#pragma warning disable CA1416
+            using var fullBmp = Conversion.ToImage(pdfStream, page: new Index(zeroBasedPageIndex), options: new RenderOptions(Dpi: 155));
+#pragma warning restore CA1416
+
+            double sx = fullBmp.Width / pageW;
+            double sy = fullBmp.Height / pageH;
+            double clampedLeft = Math.Clamp(leftPt, 0, pageW - 4);
+            double clampedRight = Math.Clamp(rightPt, clampedLeft + 4, pageW);
+            double clampedBottom = Math.Clamp(bottomPt, 0, pageH - 4);
+            double clampedTop = Math.Clamp(topPt, clampedBottom + 4, pageH);
+
+            int x1 = Math.Clamp((int)Math.Floor(clampedLeft * sx), 0, Math.Max(0, fullBmp.Width - 2));
+            int x2 = Math.Clamp((int)Math.Ceiling(clampedRight * sx), x1 + 2, fullBmp.Width);
+            int y1 = Math.Clamp((int)Math.Floor((pageH - clampedTop) * sy), 0, Math.Max(0, fullBmp.Height - 2));
+            int y2 = Math.Clamp((int)Math.Ceiling((pageH - clampedBottom) * sy), y1 + 2, fullBmp.Height);
+
+            int w = x2 - x1;
+            int h = y2 - y1;
+            if (w < 16 || h < 16)
+            {
+                return await EnhanceGridAndAlignedTextAsync(pdfFilePath, zeroBasedPageIndex, taskPrompt, maxTokensOverride, cancellationToken);
+            }
+
+            double scale = Math.Min(1.0, 1280.0 / Math.Max(w, h));
+            int outW = Math.Max(32, (int)Math.Round(w * scale));
+            int outH = Math.Max(32, (int)Math.Round(h * scale));
+
+            using var cropBmp = new SKBitmap(outW, outH);
+            using (var canvas = new SKCanvas(cropBmp))
+            {
+                canvas.Clear(SKColors.White);
+                canvas.DrawBitmap(fullBmp, new SKRectI(x1, y1, x2, y2), new SKRect(0, 0, outW, outH));
+            }
+            using var encoded = cropBmp.Encode(SKEncodedImageFormat.Png, 95);
+            return await EnhanceImageCropAsync(encoded.ToArray(), taskPrompt, maxTokensOverride ?? 512, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "PaddleOCR-VL-1.8-GGUF region crop failed on page {Page}", zeroBasedPageIndex + 1);
+            return new PaddleVlExtractionResult(false, string.Empty, new(), new(), "None", Message: ex.Message);
+        }
     }
 
     public async Task<PaddleVlExtractionResult> EnhanceImageCropAsync(
@@ -1316,59 +1413,74 @@ public sealed class PaddleVlLocalService : IPaddleVlLocalService, IDisposable
         {
             await File.WriteAllBytesAsync(tempImg, pngBytes, cancellationToken);
 
-            var psi = new ProcessStartInfo(_cliExecutablePath)
+            ProcessStartInfo BuildCliPsi(bool cpuFallback)
             {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+                var cliPsi = new ProcessStartInfo(_cliExecutablePath)
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
 
-            psi.ArgumentList.Add("-m");
-            psi.ArgumentList.Add(_modelPath);
-            psi.ArgumentList.Add("--mmproj");
-            psi.ArgumentList.Add(_mmprojPath);
-            psi.ArgumentList.Add("--image");
-            psi.ArgumentList.Add(tempImg);
-            psi.ArgumentList.Add("-p");
-            psi.ArgumentList.Add(taskPrompt);
-            psi.ArgumentList.Add("-t");
-            psi.ArgumentList.Add(_threads.ToString());
-            psi.ArgumentList.Add("-n");
-            psi.ArgumentList.Add(effectiveMaxTokens.ToString());
-            psi.ArgumentList.Add("--temp");
-            psi.ArgumentList.Add("0");
-            psi.ArgumentList.Add("--log-disable");
-
-            using var proc = Process.Start(psi);
-            if (proc == null) return null;
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(_timeoutSeconds));
-
-            var stdOutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stdErrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-
-            try
-            {
-                await proc.WaitForExitAsync(timeoutCts.Token);
-            }
-            catch
-            {
-                try { proc.Kill(true); } catch { }
-                throw;
+                cliPsi.ArgumentList.Add("-m");
+                cliPsi.ArgumentList.Add(_modelPath);
+                cliPsi.ArgumentList.Add("--mmproj");
+                cliPsi.ArgumentList.Add(_mmprojPath);
+                cliPsi.ArgumentList.Add("--image");
+                cliPsi.ArgumentList.Add(tempImg);
+                cliPsi.ArgumentList.Add("-p");
+                cliPsi.ArgumentList.Add(taskPrompt);
+                cliPsi.ArgumentList.Add("-t");
+                cliPsi.ArgumentList.Add(_threads.ToString());
+                cliPsi.ArgumentList.Add("-n");
+                cliPsi.ArgumentList.Add(effectiveMaxTokens.ToString());
+                cliPsi.ArgumentList.Add("--temp");
+                cliPsi.ArgumentList.Add("0");
+                cliPsi.ArgumentList.Add("--jinja");
+                cliPsi.ArgumentList.Add("--log-disable");
+                if (cpuFallback)
+                {
+                    cliPsi.ArgumentList.Add("--device");
+                    cliPsi.ArgumentList.Add("none");
+                    cliPsi.ArgumentList.Add("--no-mmproj-offload");
+                }
+                return cliPsi;
             }
 
-            var output = await stdOutTask;
-            var err = await stdErrTask;
-            if (proc.ExitCode != 0 && string.IsNullOrWhiteSpace(output))
+            foreach (bool cpuFallback in new[] { false, true })
             {
-                _logger.LogWarning("PaddleOCR-VL CLI exited with {Code}: {Err}", proc.ExitCode, err);
-                return null;
+                using var proc = Process.Start(BuildCliPsi(cpuFallback));
+                if (proc == null) return null;
+
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(_timeoutSeconds));
+
+                var stdOutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                var stdErrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+
+                try
+                {
+                    await proc.WaitForExitAsync(timeoutCts.Token);
+                }
+                catch
+                {
+                    try { proc.Kill(true); } catch { }
+                    throw;
+                }
+
+                var output = await stdOutTask;
+                var err = await stdErrTask;
+                if (proc.ExitCode == 0 || !string.IsNullOrWhiteSpace(output))
+                {
+                    return output;
+                }
+
+                _logger.LogWarning("PaddleOCR-VL CLI (cpuFallback={CpuFallback}) exited with {Code}: {Err}", cpuFallback, proc.ExitCode, err);
             }
 
-            return output;
+            return null;
         }
         catch (Exception ex)
         {
@@ -1393,7 +1505,7 @@ public sealed class PaddleVlLocalService : IPaddleVlLocalService, IDisposable
 #pragma warning disable CA1416
             using var bitmap = Conversion.ToImage(pdfStream, page: new Index(zeroBasedPageIndex), options: new RenderOptions(Dpi: dpi));
 #pragma warning restore CA1416
-            const int maxImageDim = 2048;
+            const int maxImageDim = 1536;
             if (bitmap.Width > maxImageDim || bitmap.Height > maxImageDim)
             {
                 double scale = Math.Min((double)maxImageDim / bitmap.Width, (double)maxImageDim / bitmap.Height);

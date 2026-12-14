@@ -80,12 +80,12 @@ public class PopplerAuditService
 
     public bool IsAvailable => PdfToTextBinary.Value != null;
 
-    public PopplerPageAudit VerifyPage(string? pdfFilePath, int oneBasedPageNumber, IEnumerable<List<string>> extractedRows)
+    public string[]? ExtractDocumentPagesText(string? pdfFilePath)
     {
         var bin = PdfToTextBinary.Value;
         if (bin == null || string.IsNullOrWhiteSpace(pdfFilePath) || !File.Exists(pdfFilePath))
         {
-            return new PopplerPageAudit(false, 0, 0, 100.0, new List<string>());
+            return null;
         }
 
         try
@@ -96,26 +96,86 @@ public class PopplerAuditService
                 RedirectStandardError = true,
                 UseShellExecute = false
             };
-            psi.ArgumentList.Add("-f");
-            psi.ArgumentList.Add(oneBasedPageNumber.ToString());
-            psi.ArgumentList.Add("-l");
-            psi.ArgumentList.Add(oneBasedPageNumber.ToString());
             psi.ArgumentList.Add("-raw");
             psi.ArgumentList.Add(pdfFilePath);
             psi.ArgumentList.Add("-");
 
             using var proc = Process.Start(psi);
-            if (proc == null) return new PopplerPageAudit(false, 0, 0, 100.0, new List<string>());
+            if (proc == null) return null;
 
             var popplerText = proc.StandardOutput.ReadToEnd();
-            if (!proc.WaitForExit(3500))
+            if (!proc.WaitForExit(15000))
             {
                 try { proc.Kill(true); } catch { }
-                return new PopplerPageAudit(false, 0, 0, 100.0, new List<string>());
+                return null;
             }
-            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(popplerText))
+            if (proc.ExitCode != 0 || string.IsNullOrEmpty(popplerText))
             {
-                return new PopplerPageAudit(false, 0, 0, 100.0, new List<string>());
+                return null;
+            }
+
+            return popplerText.Split('\f');
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public PopplerPageAudit VerifyPage(
+        string? pdfFilePath,
+        int oneBasedPageNumber,
+        IEnumerable<List<string>> extractedRows,
+        string? preExtractedPageText = null)
+    {
+        if (preExtractedPageText == null &&
+            (PdfToTextBinary.Value == null || string.IsNullOrWhiteSpace(pdfFilePath) || !File.Exists(pdfFilePath)))
+        {
+            return new PopplerPageAudit(false, 0, 0, 100.0, new List<string>());
+        }
+
+        try
+        {
+            string popplerText;
+            if (preExtractedPageText != null)
+            {
+                popplerText = preExtractedPageText;
+            }
+            else
+            {
+                var bin = PdfToTextBinary.Value!;
+                var psi = new ProcessStartInfo(bin)
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false
+                };
+                psi.ArgumentList.Add("-f");
+                psi.ArgumentList.Add(oneBasedPageNumber.ToString());
+                psi.ArgumentList.Add("-l");
+                psi.ArgumentList.Add(oneBasedPageNumber.ToString());
+                psi.ArgumentList.Add("-raw");
+                psi.ArgumentList.Add(pdfFilePath!);
+                psi.ArgumentList.Add("-");
+
+                using var proc = Process.Start(psi);
+                if (proc == null) return new PopplerPageAudit(false, 0, 0, 100.0, new List<string>());
+
+                popplerText = proc.StandardOutput.ReadToEnd();
+                if (!proc.WaitForExit(3500))
+                {
+                    try { proc.Kill(true); } catch { }
+                    return new PopplerPageAudit(false, 0, 0, 100.0, new List<string>());
+                }
+                if (proc.ExitCode != 0)
+                {
+                    return new PopplerPageAudit(false, 0, 0, 100.0, new List<string>());
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(popplerText))
+            {
+                return new PopplerPageAudit(preExtractedPageText != null, 0, 0, 100.0, new List<string>());
             }
 
             var popTokens = TokenizeNormalized(popplerText);

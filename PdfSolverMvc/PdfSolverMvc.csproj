@@ -25,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\PDF_Mangal\PDF_Mangal.csproj" />
     <InternalsVisibleTo Include="PdfSolverMvc.Tests" />
   </ItemGroup>
 

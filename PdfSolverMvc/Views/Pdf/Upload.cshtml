@@ -126,9 +126,9 @@
                             Extraction Mode:
                         </label>
                         <select asp-for="ExtractionMode" class="form-select mode-select-compact" id="modeSelect" aria-label="Extraction Mode">
-                            <option value="2">1) Smart Hybrid Auto (Local Fast + Gemini Token Saver)</option>
+                            <option value="2">1) Smart Hybrid Auto (Unified Local + Gemini Token Saver)</option>
                             <option value="3">2) Gemini AI Only (Every Page)</option>
-                            <option value="1">3) Fast Local Only (PdfPig + OpenCV + Poppler + PaddleOCR)</option>
+                            <option value="1">3) Local PDF Only (Unified 2D + Strike + Self-Learning OCR)</option>
                             <option value="4">4) PaddleOCR-VL-1.8 GGUF Only (Local VLM + Correction Memory)</option>
                         </select>
                     </div>
@@ -224,8 +224,8 @@
         const geminiConfigured = @(geminiReady ? "true" : "false");
         const paddleVlConfigured = @(paddleVlReady ? "true" : "false");
         const localStackLabel = paddleVlConfigured
-            ? 'PdfPig + OpenCV + Poppler + PaddleOCR + PaddleOCR-VL-1.8-GGUF'
-            : 'PdfPig + OpenCV + Poppler + PaddleOCR';
+            ? 'Unified 2D Grid + Strike + Self-Learning + PaddleOCR + VL-1.8 GGUF'
+            : 'Unified 2D Grid + Strike + Self-Learning + Poppler + PaddleOCR';
 
         let pollInterval = null;
         let timerInterval = null;
@@ -243,7 +243,7 @@
             const val = modeSelect.value;
             if (val === '1') {
                 engineMainLabel.textContent = localStackLabel;
-                engineSubLabel.textContent = '(Offline local extraction)';
+                engineSubLabel.textContent = '(Unified Local PDF Only — Offline)';
             } else if (val === '4') {
                 engineMainLabel.textContent = 'PaddleOCR-VL-1.8-GGUF';
                 engineSubLabel.textContent = paddleVlConfigured

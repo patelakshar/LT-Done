@@ -37,6 +37,17 @@ public interface IPaddleVlLocalService
         int? maxTokensOverride = null,
         CancellationToken cancellationToken = default);
 
+    Task<PaddleVlExtractionResult> EnhanceRegionCropAsync(
+        string pdfFilePath,
+        int zeroBasedPageIndex,
+        double leftPt,
+        double bottomPt,
+        double rightPt,
+        double topPt,
+        string taskPrompt = "Table Recognition:",
+        int? maxTokensOverride = null,
+        CancellationToken cancellationToken = default);
+
     Task<PaddleVlExtractionResult> ExtractPageAloneAsync(
         string pdfFilePath,
         int zeroBasedPageIndex,
