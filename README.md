@@ -103,20 +103,27 @@ On first startup the app automatically creates SQLite (`pdfsolver.db`), runs sch
 ```bash
 dotnet test PdfSolverMvc.sln
 ```
-Covers **92 xUnit tests** (Vector 2D grid, XY-Cut & twin-ledger separation, API-610 datasheets, strikethrough & OTSL parsing, OpenCV preprocessing, CAD drawings, Poppler audits, autonomous self-learning, SQLite schema/memory, and CSV/Excel/Markdown exports).
+Covers **93 xUnit tests** (Vector 2D grid, XY-Cut & twin-ledger separation, API-610 datasheets, strikethrough & OTSL parsing, OpenCV preprocessing, CAD drawings, Poppler audits, autonomous self-learning, live engine status endpoints, SQLite schema/memory, and CSV/Excel/Markdown exports).
 
 ---
 
-## Optional Local VLM & Cloud Add-Ons
+## Live Engine Status & 1-Click Install (Inside Web UI)
+
+Click **AI Engine** in the top navigation bar at any time to check what is installed and **live-running** on your machine (`/Pdf/EngineStatus`) and install/start optional engines with 1 click:
+
+| Engine | Out-of-the-Box Status | 1-Click Setup in **AI Engine** Modal |
+| :--- | :--- | :--- |
+| **Local 2D + Strike + Self-Learning** | `Running (Built-in)` | Built-in (`PdfPig` + `AlignmentGuard` + `AutonomousSelfLearner`) — zero install needed |
+| **Classic `PaddleOCR` (`Sdcb.PaddleOCR`)** | `Running (Offline NuGet)` | Auto-restores via NuGet — works offline immediately after `git clone` |
+| **`OpenCvSharp4` + `Poppler`** | `OpenCV Ready` (`Poppler Optional`) | OpenCV included via NuGet; optional `brew install poppler` (macOS) or Poppler `bin/` on `PATH` |
+| **`PaddleOCR-VL-1.8-GGUF` (`:8118`)** | `Not Installed` / `Installed (Stopped)` / `Running (:8118)` | Click **1-Click Install (~1.7 GB)** (downloads weights + `llama-server` into `Models/` & `Tools/`) or **Start Engine** |
+| **`Chandra OCR-2` (`:11434` / `:8000`)** | Auto-detects Ollama or `chandra_vllm` | Click **1-Click Pull via Ollama** (when [Ollama](https://ollama.com) is installed) to pull `ahmgam/chandra-ocr-2:q3` |
+| **Cloud Gemini API** | `Configured` / `Not Configured` | Reads private keys from `PdfSolverMvc/appsettings.Development.json` (gitignored) |
 
 All NuGet dependencies (`UglyToad.PdfPig`, `OpenCvSharp4`, `Sdcb.PaddleOCR`, `PDFtoImage`, `SkiaSharp`, EF Core SQLite) restore and run locally out of the box. Large model weights are excluded from Git (>100 MB limit) and optional:
 
-1. **Built-In `PaddleOCR-VL-1.8-GGUF` (`llama-server`)**: Open the app → click **AI Engine** in the navigation bar → click **Install & Auto-Start** (downloads weights & `llama-server` into `PdfSolverMvc/Models/PaddleOCR-VL-1.8-GGUF/` and `PdfSolverMvc/Tools/llama.cpp/`, listening on `http://127.0.0.1:8118/v1`).
-2. **Optional `Chandra OCR-2` (`Ollama`)**:
-   ```bash
-   ollama pull ahmgam/chandra-ocr-2:q3
-   ```
-   Auto-detected on `http://127.0.0.1:11434`.
+1. **Built-In `PaddleOCR-VL-1.8-GGUF` (`llama-server`):** Open the app → click **AI Engine** → click **1-Click Install (~1.7 GB)** (downloads weights & `llama-server` into `PdfSolverMvc/Models/PaddleOCR-VL-1.8-GGUF/` and `PdfSolverMvc/Tools/llama.cpp/`, auto-starting on `http://127.0.0.1:8118/v1`), or click **Start Engine** if already installed.
+2. **Optional `Chandra OCR-2` (`Ollama` or `chandra_vllm`):** Install [Ollama](https://ollama.com) and click **1-Click Pull via Ollama** inside **AI Engine** (or run `ollama pull ahmgam/chandra-ocr-2:q3` manually). Auto-detected on `http://127.0.0.1:11434` (or `chandra_vllm` on `http://127.0.0.1:8000/v1`).
 3. **Optional Google Gemini Cloud AI**: Create `PdfSolverMvc/appsettings.Development.json` *(gitignored)*:
    ```json
    {
@@ -173,7 +180,7 @@ LT-Done/
 │   ├── Models/                                 # ExtractionMode, PdfDocumentRecord, CorrectionRule
 │   ├── Services/                               # PdfExtractionService, PdfMangalService, Exports, Memory
 │   └── Views/                                  # Bootstrap 5 views (Upload, Index, Details, AI Engine)
-└── PdfSolverMvc.Tests/                         # 92 xUnit integration & unit tests
+└── PdfSolverMvc.Tests/                         # 93 xUnit integration & unit tests
 ```
 
 ---

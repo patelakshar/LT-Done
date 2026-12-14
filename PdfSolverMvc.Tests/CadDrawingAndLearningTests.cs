@@ -883,6 +883,39 @@ public class CadDrawingAndLearningTests
         }
     }
 
+    [Fact]
+    public async Task EngineStatus_ReportsLiveEngineAvailabilityJson()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite("Data Source=:memory:")
+            .Options;
+        await using var db = new AppDbContext(options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+
+        var controller = new PdfController(
+            db,
+            new StubExtractionService(),
+            new DummyWebHostEnvironment(),
+            new ConfigurationBuilder().Build(),
+            new ExtractionProgressTracker(),
+            new ExcelExportService(),
+            paddleVlService: new StubPaddleVlService());
+
+        var res = await controller.EngineStatus(CancellationToken.None) as JsonResult;
+        Assert.NotNull(res);
+
+        var json = JsonSerializer.Serialize(res!.Value);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("local2D").GetBoolean());
+        Assert.True(doc.RootElement.GetProperty("openCv").GetBoolean());
+        Assert.True(doc.RootElement.GetProperty("paddleClassic").GetBoolean());
+        Assert.True(doc.RootElement.GetProperty("paddleVlInstalled").GetBoolean());
+        Assert.True(doc.RootElement.TryGetProperty("paddleVlRunning", out _));
+        Assert.True(doc.RootElement.TryGetProperty("chandraRunning", out _));
+        Assert.True(doc.RootElement.TryGetProperty("ollamaInstalled", out _));
+    }
+
     private sealed class DummyWebHostEnvironment : IWebHostEnvironment
     {
         public string ApplicationName { get; set; } = "PdfSolverMvc";

@@ -129,6 +129,43 @@ public class PdfController : Controller
         });
     }
 
+    [HttpGet]
+    public async Task<IActionResult> EngineStatus(CancellationToken cancellationToken)
+    {
+        string vlUrl = (_configuration["PaddleVl:ServerUrl"] ?? "http://127.0.0.1:8118/v1").Trim().TrimEnd('/');
+        var vlClient = new PDF_AP.Core.Paddle.PaddleVlClient();
+        var chandraClient = new PDF_AP.Core.Chandra.ChandraClient();
+
+        var vlProbeTask = vlClient.IsServerOnlineAsync(vlUrl, cancellationToken);
+        var chandraProbeTask = chandraClient.ResolveEndpointAsync("http://127.0.0.1:8000/v1", "datalab-to/chandra", cancellationToken);
+        await Task.WhenAll(vlProbeTask, chandraProbeTask);
+
+        bool vlRunning = vlProbeTask.Result;
+        bool vlInstalled = _paddleVlService?.IsConfigured ?? false;
+        var (chandraRunning, chandraUrl, chandraModel) = chandraProbeTask.Result;
+        bool popplerReady = PopplerAuditService.FindPdfToTextBinary() != null;
+        bool ollamaInstalled = FindOllamaBinary() != null;
+
+        return Json(new
+        {
+            local2D = true,
+            openCv = true,
+            paddleClassic = true,
+            poppler = popplerReady,
+            paddleVlInstalled = vlInstalled,
+            paddleVlRunning = vlRunning,
+            paddleVlUrl = vlUrl,
+            paddleVlDescription = _paddleVlService?.BackendDescription ?? "PaddleOCR-VL-1.8-GGUF",
+            chandraRunning,
+            chandraModel = chandraRunning ? chandraModel : "ahmgam/chandra-ocr-2:q3",
+            chandraUrl = chandraRunning ? chandraUrl : "http://127.0.0.1:11434/v1",
+            ollamaInstalled,
+            geminiConfigured = _geminiService?.IsConfigured ?? false,
+            geminiKeyCount = _geminiService?.ConfiguredKeyCount ?? 0,
+            geminiChain = _geminiService != null ? string.Join(" → ", _geminiService.ModelChain) : string.Empty
+        });
+    }
+
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> InstallPaddleVlRuntime(CancellationToken cancellationToken)
@@ -139,13 +176,137 @@ public class PdfController : Controller
         }
 
         var (success, message) = await _paddleVlService.InstallLocalRuntimeAsync(cancellationToken);
+        string vlUrl = (_configuration["PaddleVl:ServerUrl"] ?? "http://127.0.0.1:8118/v1").Trim().TrimEnd('/');
+        bool running = success && await new PDF_AP.Core.Paddle.PaddleVlClient().IsServerOnlineAsync(vlUrl, cancellationToken);
         return Json(new
         {
             success,
+            running,
             message,
             isConfigured = _paddleVlService.IsConfigured,
             backendDescription = _paddleVlService.BackendDescription
         });
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> StartPaddleVlRuntime(CancellationToken cancellationToken)
+    {
+        if (_paddleVlService == null)
+        {
+            return Json(new { success = false, running = false, message = "PaddleOCR-VL service is not registered." });
+        }
+
+        await _paddleVlService.EnsureRuntimeStartedAsync(cancellationToken);
+        string vlUrl = (_configuration["PaddleVl:ServerUrl"] ?? "http://127.0.0.1:8118/v1").Trim().TrimEnd('/');
+        bool running = await new PDF_AP.Core.Paddle.PaddleVlClient().IsServerOnlineAsync(vlUrl, cancellationToken);
+        return Json(new
+        {
+            success = running,
+            running,
+            message = running
+                ? $"PaddleOCR-VL-1.8 server is running on {vlUrl}"
+                : "Runtime files exist, but server did not start yet. Check Tools/llama.cpp logs or click Install Inside App.",
+            backendDescription = _paddleVlService.BackendDescription
+        });
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> InstallChandraRuntime(CancellationToken cancellationToken)
+    {
+        string? ollama = FindOllamaBinary();
+        if (string.IsNullOrWhiteSpace(ollama))
+        {
+            return Json(new
+            {
+                success = false,
+                ollamaInstalled = false,
+                message = "Ollama CLI was not found on PATH. Install Ollama from https://ollama.com first, then click 1-Click Install Chandra."
+            });
+        }
+
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo(ollama)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("pull");
+            psi.ArgumentList.Add("ahmgam/chandra-ocr-2:q3");
+
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc == null)
+            {
+                return Json(new { success = false, ollamaInstalled = true, message = "Failed to launch ollama pull." });
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromMinutes(10));
+            var stdErrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+            var stdOutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            await proc.WaitForExitAsync(timeoutCts.Token);
+            string err = await stdErrTask;
+            string outText = await stdOutTask;
+
+            var chandraClient = new PDF_AP.Core.Chandra.ChandraClient();
+            var (running, url, model) = await chandraClient.ResolveEndpointAsync("http://127.0.0.1:8000/v1", "datalab-to/chandra", cancellationToken);
+
+            return Json(new
+            {
+                success = proc.ExitCode == 0 || running,
+                running,
+                ollamaInstalled = true,
+                chandraUrl = url,
+                chandraModel = model,
+                message = running
+                    ? $"Chandra OCR-2 ready & running ({model} @ {url})"
+                    : (proc.ExitCode == 0
+                        ? "Pulled ahmgam/chandra-ocr-2:q3. Start Ollama desktop/service so http://127.0.0.1:11434 is listening."
+                        : $"ollama pull failed (exit {proc.ExitCode}): {(string.IsNullOrWhiteSpace(err) ? outText : err).Trim()}")
+            });
+        }
+        catch (Exception ex)
+        {
+            return Json(new { success = false, ollamaInstalled = true, message = $"Chandra install failed: {ex.Message}" });
+        }
+    }
+
+    private static string? FindOllamaBinary()
+    {
+        string exe = OperatingSystem.IsWindows() ? "ollama.exe" : "ollama";
+        string[] candidates = OperatingSystem.IsWindows()
+            ?
+            [
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Ollama", "ollama.exe"),
+                @"C:\Program Files\Ollama\ollama.exe"
+            ]
+            :
+            [
+                "/opt/homebrew/bin/ollama",
+                "/usr/local/bin/ollama",
+                "/usr/bin/ollama",
+                "/Applications/Ollama.app/Contents/Resources/ollama"
+            ];
+
+        foreach (var c in candidates)
+        {
+            if (System.IO.File.Exists(c)) return c;
+        }
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string full = Path.Combine(dir.Trim(), exe);
+                if (System.IO.File.Exists(full)) return full;
+            }
+        }
+        return null;
     }
 
     [HttpGet]

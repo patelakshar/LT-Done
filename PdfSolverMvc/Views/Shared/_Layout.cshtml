@@ -86,48 +86,95 @@
 
     <!-- AI Engine and Gemini API status modal -->
     <div class="modal fade" id="apiKeyStatusModal" tabindex="-1" aria-labelledby="apiKeyStatusModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
             <div class="modal-content border-0 shadow">
                 <div class="modal-header" style="background-color: #162238; color: #ffffff;">
                     <h5 class="modal-title fs-6 fw-bold" id="apiKeyStatusModalLabel">
-                        <i class="bi bi-sliders2 text-warning me-2"></i>AI Engine and Gemini Status
+                        <i class="bi bi-sliders2 text-warning me-2"></i>AI &amp; OCR Engines Status (Live Check &amp; 1-Click Setup)
                     </h5>
                     <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body small">
+                    <!-- Built-in Offline Engines -->
+                    <div class="fw-bold text-uppercase text-muted mb-1" style="font-size: 0.72rem; letter-spacing: 0.4px;">Built-In Offline Engines (Always Included)</div>
+                    <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
+                        <span><strong>Local 2D + Strike + Self-Learning</strong> <span class="text-muted">(PdfPig + XY-Cut + API-610 + AlignmentGuard)</span></span>
+                        <span id="statusLocal2D" class="badge bg-success">Running (Built-in)</span>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
+                        <span><strong>Classic PaddleOCR</strong> <span class="text-muted">(Sdcb.PaddleOCR Split Rec-Only &amp; Det+Rec)</span></span>
+                        <span id="statusPaddleClassic" class="badge bg-success">Running (Offline NuGet)</span>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center py-2 border-bottom mb-3">
+                        <span><strong>OpenCV + Poppler Audit</strong> <span class="text-muted">(OpenCvSharp4 strikes/crops + pdftotext)</span></span>
+                        <span>
+                            <span id="statusOpenCv" class="badge bg-success me-1">OpenCV Ready</span>
+                            <span id="statusPoppler" class="badge bg-secondary">Checking Poppler...</span>
+                        </span>
+                    </div>
+
+                    <!-- Optional Local VLMs -->
+                    <div class="fw-bold text-uppercase text-muted mb-1" style="font-size: 0.72rem; letter-spacing: 0.4px;">Optional Local Vision-Language Engines (1-Click Install / Start)</div>
+                    <div class="py-2 border-bottom">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <span><strong>PaddleOCR-VL-1.8-GGUF</strong> <span class="text-muted">(Complex Scanned Tables &amp; CAD Panels)</span></span>
+                            <span id="paddleVlBadge" class="badge @(paddleVlReady ? "bg-info text-dark" : "bg-secondary")" title="@paddleVlStatus">
+                                @(paddleVlReady ? "Checking server..." : "Not Installed Locally")
+                            </span>
+                        </div>
+                        <div class="mt-1 d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                            <span id="paddleVlDescText" class="text-muted" style="font-size: 0.78rem;">@paddleVlStatus</span>
+                            <div class="d-flex gap-1">
+                                <button type="button" id="startPaddleVlBtn" class="btn btn-xs btn-sm btn-outline-success text-nowrap @(paddleVlReady ? "" : "d-none")">
+                                    <i class="bi bi-play-fill me-1"></i>Start Engine
+                                </button>
+                                <button type="button" id="installPaddleVlBtn" class="btn btn-xs btn-sm btn-outline-primary text-nowrap @(paddleVlReady ? "d-none" : "")">
+                                    <i class="bi bi-download me-1"></i>1-Click Install (~1.7 GB)
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="py-2 border-bottom mb-3">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <span><strong>Chandra OCR-2</strong> <span class="text-muted">(Handwriting, Checkboxes &amp; Hard Forms)</span></span>
+                            <span id="chandraBadge" class="badge bg-secondary">Checking...</span>
+                        </div>
+                        <div class="mt-1 d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                            <span id="chandraDescText" class="text-muted" style="font-size: 0.78rem;">Auto-detects Ollama (:11434) or chandra_vllm (:8000)</span>
+                            <button type="button" id="installChandraBtn" class="btn btn-xs btn-sm btn-outline-primary text-nowrap d-none">
+                                <i class="bi bi-download me-1"></i>1-Click Pull via Ollama
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Cloud Gemini Fallback -->
+                    <div class="fw-bold text-uppercase text-muted mb-1" style="font-size: 0.72rem; letter-spacing: 0.4px;">Optional Cloud AI Fallback</div>
                     <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
                         <span class="text-muted fw-semibold">Cloud Gemini API</span>
                         <span class="badge @(hasApiKey ? "bg-success" : "bg-warning text-dark")">
                             @(hasApiKey ? $"Configured ({keyCount} {(keyCount == 1 ? "key" : "keys")})" : "Not Configured")
                         </span>
                     </div>
-                    <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
+                    <div class="d-flex justify-content-between align-items-center py-2">
                         <span class="text-muted fw-semibold">Gemini Model Chain</span>
                         <code class="text-dark fw-semibold">@modelChainText</code>
                     </div>
-                    <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
-                        <span class="text-muted fw-semibold">PaddleOCR-VL-1.8-GGUF</span>
-                        <span id="paddleVlBadge" class="badge @(paddleVlReady ? "bg-success" : "bg-secondary")" title="@paddleVlStatus">
-                            @(paddleVlReady ? "Ready (In-App Managed)" : "Not Installed Locally")
-                        </span>
-                    </div>
-                    <div class="py-2 border-bottom d-flex justify-content-between align-items-center gap-2">
-                        <span id="paddleVlDescText" class="text-muted" style="font-size: 0.78rem;">@paddleVlStatus</span>
-                        @if (!paddleVlReady)
-                        {
-                            <button type="button" id="installPaddleVlBtn" class="btn btn-xs btn-sm btn-outline-primary text-nowrap">
-                                <i class="bi bi-download me-1"></i>Install Inside App
-                            </button>
-                        }
-                    </div>
+
                     <form id="installPaddleVlForm" asp-controller="Pdf" asp-action="InstallPaddleVlRuntime" method="post" class="d-none">
                         @Html.AntiForgeryToken()
                     </form>
-                    <div class="pt-3 text-muted">
-                        Pages are processed locally with <strong>PdfPig + OpenCV + Poppler + Sdcb.PaddleOCR</strong> (plus optional <strong>PaddleOCR-VL-1.8-GGUF</strong> managed automatically inside this app — no separate terminal needed). Optional cloud <strong>Gemini</strong> handles complex pages in Hybrid mode or every page in Gemini-only mode.
-                    </div>
+                    <form id="startPaddleVlForm" asp-controller="Pdf" asp-action="StartPaddleVlRuntime" method="post" class="d-none">
+                        @Html.AntiForgeryToken()
+                    </form>
+                    <form id="installChandraForm" asp-controller="Pdf" asp-action="InstallChandraRuntime" method="post" class="d-none">
+                        @Html.AntiForgeryToken()
+                    </form>
                 </div>
-                <div class="modal-footer border-top-0">
+                <div class="modal-footer border-top-0 d-flex justify-content-between">
+                    <button type="button" id="refreshEnginesBtn" class="btn btn-sm btn-outline-secondary">
+                        <i class="bi bi-arrow-clockwise me-1"></i>Refresh Status
+                    </button>
                     <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Close</button>
                 </div>
             </div>
@@ -137,42 +184,159 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script>
         (function () {
-            const btn = document.getElementById('installPaddleVlBtn');
-            const form = document.getElementById('installPaddleVlForm');
-            const badge = document.getElementById('paddleVlBadge');
-            const descText = document.getElementById('paddleVlDescText');
-            if (!btn || !form) return;
+            const modalEl = document.getElementById('apiKeyStatusModal');
+            const topPillText = document.getElementById('topEngineStatusText');
+            const popplerBadge = document.getElementById('statusPoppler');
+            const vlBadge = document.getElementById('paddleVlBadge');
+            const vlDesc = document.getElementById('paddleVlDescText');
+            const installVlBtn = document.getElementById('installPaddleVlBtn');
+            const startVlBtn = document.getElementById('startPaddleVlBtn');
+            const installVlForm = document.getElementById('installPaddleVlForm');
+            const startVlForm = document.getElementById('startPaddleVlForm');
 
-            btn.addEventListener('click', async () => {
-                btn.disabled = true;
-                btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Installing (~1.8 GB)...';
-                if (descText) descText.textContent = 'Downloading PaddleOCR-VL-1.8-GGUF + llama.cpp runtime into Models/PaddleOCR-VL-1.8-GGUF...';
-                try {
-                    const tokenInput = form.querySelector('input[name="__RequestVerificationToken"]');
-                    const body = new URLSearchParams();
-                    if (tokenInput instanceof HTMLInputElement) {
-                        body.set('__RequestVerificationToken', tokenInput.value);
-                    }
-                    const resp = await fetch(form.action, { method: 'POST', body });
-                    const data = await resp.json();
-                    if (data && data.success) {
-                        if (badge) {
-                            badge.className = 'badge bg-success';
-                            badge.textContent = 'Ready (In-App Managed)';
-                        }
-                        if (descText) descText.textContent = data.backendDescription || data.message;
-                        btn.classList.add('d-none');
-                    } else {
-                        if (descText) descText.textContent = (data && data.message) || 'Download failed.';
-                        btn.disabled = false;
-                        btn.innerHTML = '<i class="bi bi-download me-1"></i>Retry Install';
-                    }
-                } catch (err) {
-                    if (descText) descText.textContent = 'Install request failed: ' + (err && err.message ? err.message : 'Network error');
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="bi bi-download me-1"></i>Retry Install';
+            const chandraBadge = document.getElementById('chandraBadge');
+            const chandraDesc = document.getElementById('chandraDescText');
+            const installChandraBtn = document.getElementById('installChandraBtn');
+            const installChandraForm = document.getElementById('installChandraForm');
+            const refreshBtn = document.getElementById('refreshEnginesBtn');
+
+            function getTokenBody(form) {
+                const body = new URLSearchParams();
+                const tokenInput = form ? form.querySelector('input[name="__RequestVerificationToken"]') : null;
+                if (tokenInput instanceof HTMLInputElement) {
+                    body.set('__RequestVerificationToken', tokenInput.value);
                 }
-            });
+                return body;
+            }
+
+            async function refreshEngineStatus() {
+                try {
+                    const resp = await fetch('@Url.Action("EngineStatus", "Pdf")', { cache: 'no-store' });
+                    if (!resp.ok) return;
+                    const s = await resp.json();
+
+                    if (popplerBadge) {
+                        popplerBadge.className = s.poppler ? 'badge bg-success' : 'badge bg-secondary';
+                        popplerBadge.textContent = s.poppler ? 'Poppler Ready' : 'Poppler Optional';
+                    }
+
+                    if (vlBadge) {
+                        if (s.paddleVlRunning) {
+                            vlBadge.className = 'badge bg-success';
+                            vlBadge.textContent = 'Running (:8118)';
+                            if (installVlBtn) installVlBtn.classList.add('d-none');
+                            if (startVlBtn) startVlBtn.classList.add('d-none');
+                        } else if (s.paddleVlInstalled) {
+                            vlBadge.className = 'badge bg-warning text-dark';
+                            vlBadge.textContent = 'Installed (Stopped)';
+                            if (installVlBtn) installVlBtn.classList.add('d-none');
+                            if (startVlBtn) startVlBtn.classList.remove('d-none');
+                        } else {
+                            vlBadge.className = 'badge bg-secondary';
+                            vlBadge.textContent = 'Not Installed';
+                            if (installVlBtn) installVlBtn.classList.remove('d-none');
+                            if (startVlBtn) startVlBtn.classList.add('d-none');
+                        }
+                    }
+                    if (vlDesc && s.paddleVlDescription) {
+                        vlDesc.textContent = s.paddleVlRunning
+                            ? `Running live at ${s.paddleVlUrl} (${s.paddleVlDescription})`
+                            : s.paddleVlDescription;
+                    }
+
+                    if (chandraBadge) {
+                        if (s.chandraRunning) {
+                            chandraBadge.className = 'badge bg-success';
+                            chandraBadge.textContent = `Running (${s.chandraModel})`;
+                            if (installChandraBtn) installChandraBtn.classList.add('d-none');
+                            if (chandraDesc) chandraDesc.textContent = `Online at ${s.chandraUrl}`;
+                        } else {
+                            chandraBadge.className = 'badge bg-secondary';
+                            chandraBadge.textContent = s.ollamaInstalled ? 'Not Pulled / Stopped' : 'Not Running (Optional)';
+                            if (installChandraBtn) {
+                                installChandraBtn.classList.toggle('d-none', !s.ollamaInstalled);
+                            }
+                            if (chandraDesc) {
+                                chandraDesc.textContent = s.ollamaInstalled
+                                    ? 'Ollama detected — click 1-Click Pull or start Ollama service'
+                                    : 'Optional: install Ollama (ollama.com) and run: ollama pull ahmgam/chandra-ocr-2:q3';
+                            }
+                        }
+                    }
+
+                    if (topPillText) {
+                        const extras = [];
+                        if (s.paddleVlRunning) extras.push('VL-1.8');
+                        if (s.chandraRunning) extras.push('Chandra');
+                        if (s.geminiConfigured) extras.push('Gemini');
+                        topPillText.textContent = extras.length > 0
+                            ? `Local + ${extras.join(' + ')} Running`
+                            : 'Local 2D + PaddleOCR Ready';
+                    }
+                } catch { }
+            }
+
+            if (installVlBtn && installVlForm) {
+                installVlBtn.addEventListener('click', async () => {
+                    installVlBtn.disabled = true;
+                    installVlBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Installing (~1.7 GB)...';
+                    if (vlDesc) vlDesc.textContent = 'Downloading PaddleOCR-VL-1.8-GGUF + llama.cpp runtime into Models/PaddleOCR-VL-1.8-GGUF...';
+                    try {
+                        const resp = await fetch(installVlForm.action, { method: 'POST', body: getTokenBody(installVlForm) });
+                        const data = await resp.json();
+                        if (vlDesc) vlDesc.textContent = (data && (data.backendDescription || data.message)) || 'Done.';
+                        await refreshEngineStatus();
+                    } catch (err) {
+                        if (vlDesc) vlDesc.textContent = 'Install failed: ' + (err && err.message ? err.message : 'Network error');
+                    } finally {
+                        installVlBtn.disabled = false;
+                        installVlBtn.innerHTML = '<i class="bi bi-download me-1"></i>1-Click Install (~1.7 GB)';
+                    }
+                });
+            }
+
+            if (startVlBtn && startVlForm) {
+                startVlBtn.addEventListener('click', async () => {
+                    startVlBtn.disabled = true;
+                    startVlBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Starting...';
+                    try {
+                        const resp = await fetch(startVlForm.action, { method: 'POST', body: getTokenBody(startVlForm) });
+                        const data = await resp.json();
+                        if (vlDesc && data && data.message) vlDesc.textContent = data.message;
+                        await refreshEngineStatus();
+                    } finally {
+                        startVlBtn.disabled = false;
+                        startVlBtn.innerHTML = '<i class="bi bi-play-fill me-1"></i>Start Engine';
+                    }
+                });
+            }
+
+            if (installChandraBtn && installChandraForm) {
+                installChandraBtn.addEventListener('click', async () => {
+                    installChandraBtn.disabled = true;
+                    installChandraBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Pulling model...';
+                    if (chandraDesc) chandraDesc.textContent = 'Running ollama pull ahmgam/chandra-ocr-2:q3 (first download may take a few minutes)...';
+                    try {
+                        const resp = await fetch(installChandraForm.action, { method: 'POST', body: getTokenBody(installChandraForm) });
+                        const data = await resp.json();
+                        if (chandraDesc && data && data.message) chandraDesc.textContent = data.message;
+                        await refreshEngineStatus();
+                    } catch (err) {
+                        if (chandraDesc) chandraDesc.textContent = 'Chandra pull failed: ' + (err && err.message ? err.message : 'Error');
+                    } finally {
+                        installChandraBtn.disabled = false;
+                        installChandraBtn.innerHTML = '<i class="bi bi-download me-1"></i>1-Click Pull via Ollama';
+                    }
+                });
+            }
+
+            if (refreshBtn) {
+                refreshBtn.addEventListener('click', refreshEngineStatus);
+            }
+            if (modalEl) {
+                modalEl.addEventListener('shown.bs.modal', refreshEngineStatus);
+            }
+            refreshEngineStatus();
         })();
     </script>
     @await RenderSectionAsync("Scripts", required: false)
